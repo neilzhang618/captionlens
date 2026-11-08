@@ -5,6 +5,7 @@ class Video extends EventTarget {
   duration = 100;
   currentSrc = "blob:first";
   paused = true;
+  play = vi.fn(async () => { this.paused = false; });
   playbackRate = 1;
   textTracks: unknown[] = [];
 }
@@ -52,6 +53,20 @@ describe("循环所有权与媒体身份", () => {
     await controlVideo(0, { kind: "loop", value: 10, end: 15, owner: "A" }, first);
     const state = await controlVideo(0, { kind: "seek", value: 50, owner: "B" }, first);
     expect(state.time).toBe(50); expect(state.loop).toBeNull();
+    expect(state.paused).toBe(true);
+  });
+  it("点击已选字幕也从句首播放，暂停时恢复、播放时重新开始并清除旧循环", async () => {
+    await controlVideo(0, { kind: "loop", value: 10, end: 15, owner: "A" }, first);
+    video.currentTime = 14;
+    const state = await controlVideo(0, { kind: "seek", value: 10, play: true, owner: "B" }, first);
+    expect(state).toMatchObject({ time: 10, paused: false, loop: null });
+    video.currentTime = 13;
+    expect(await controlVideo(0, { kind: "seek", value: 10, play: true }, first)).toMatchObject({ time: 10, paused: false });
+    expect(video.play).toHaveBeenCalledTimes(2);
+  });
+  it("浏览器拒绝播放时将错误返回界面", async () => {
+    video.play.mockRejectedValueOnce(new Error("Playback denied"));
+    await expect(controlVideo(0, { kind: "seek", value: 10, play: true }, first)).rejects.toThrow("Playback denied");
   });
   it("章节和元数据不当作对白，过滤后保留原始索引", async () => {
     video.textTracks = [

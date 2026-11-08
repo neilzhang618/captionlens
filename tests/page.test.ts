@@ -10,13 +10,25 @@ const location = { href: "https://www.bilibili.com/video/" + bvid + "/", hostnam
 
 beforeEach(() => {
   vi.stubGlobal("location", { ...location });
-  vi.stubGlobal("document", { title: "Current video", querySelectorAll: () => [{ duration: 1770, textTracks: [] }] });
+  vi.stubGlobal("document", { title: "Current video", querySelector: () => null, querySelectorAll: () => [{ duration: 1770, textTracks: [] }] });
   vi.stubGlobal("window", { __INITIAL_STATE__: { videoData: { aid, bvid, cid, pages: [{ page: 1, cid }, { page: 2, cid: 20 }] } } });
   vi.stubGlobal("performance", { getEntriesByType: () => [] });
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Bilibili 字幕来源", () => {
+  it("使用当前视频的原始标题，保留标题里的下划线，不带网页 SEO 后缀", async () => {
+    document.title = "示例_标题_游戏热门视频_哔哩哔哩_bilibili";
+    vi.stubGlobal("window", { __INITIAL_STATE__: { videoData: { aid, bvid, cid, title: "示例_标题" } } });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => response() })));
+    expect((await inspectPage())[0].title).toBe("示例_标题");
+    expect(document.title).toBe("示例_标题_游戏热门视频_哔哩哔哩_bilibili");
+  });
+  it("元数据没有标题时使用视频标题元素", async () => {
+    vi.spyOn(document, "querySelector").mockReturnValue({ textContent: "  页面视频标题  " } as HTMLHeadingElement);
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => response() })));
+    expect((await inspectPage())[0].title).toBe("页面视频标题");
+  });
   it("暂时失败可重试，成功但确实没有字幕则结束等待", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce({ ok: true, json: async () => response([]) }));
@@ -59,11 +71,13 @@ describe("Bilibili 字幕来源", () => {
   });
   it("页面 URL 已更新时不使用上一条视频的初始状态", async () => {
     vi.stubGlobal("location", { ...location, href: "https://www.bilibili.com/video/BVother/" });
+    vi.stubGlobal("window", { __INITIAL_STATE__: { videoData: { aid, bvid, cid, title: "上一条视频" } } });
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
     expect((await inspectPage())[0].tracks).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
     expect((await inspectPage())[0].pending).toBe(true);
+    expect((await inspectPage())[0].title).toBe("Current video");
   });
   it("切换分 P 后按分 P 请求且保留字符串字幕 ID", async () => {
     vi.stubGlobal("location", { ...location, href: location.href + "?p=2" });

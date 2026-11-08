@@ -161,7 +161,8 @@ export function translationFor(cue: Cue, translation: Cue[]): string {
     .map((t) => t.text)
     .join(" ");
 }
-// For scroll positioning during silence, retain the most recent caption.
+// For selection and scrolling, retain the last started caption until the next
+// one begins, even if it ended or overlaps an earlier, longer caption.
 export function nearbyCue(cues: Cue[], time: number): number {
   if (!cues.length) return -1;
   let low = 0, high = cues.length;

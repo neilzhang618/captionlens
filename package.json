@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && node scripts/build.mjs",
     "test": "vitest run",
     "test:e2e": "node scripts/e2e.mjs && node scripts/review-regressions.mjs",
-    "package": "pnpm build && python3 scripts/package.py"
+    "package": "pnpm build && python3 scripts/package.py",
+    "test:a11y": "pnpm build && node scripts/a11y.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",
@@ -27,6 +28,7 @@
     "vitest": "^3.2.0",
     "@tailwindcss/vite": "^4.1.0",
     "tailwindcss": "^4.1.0",
-    "playwright": "^1.56.0"
+    "playwright": "^1.56.0",
+    "@axe-core/playwright": "^4.14.0"
   }
 }

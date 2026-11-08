@@ -30,6 +30,7 @@ export type Control = {
   value?: number;
   end?: number;
   owner?: string;
+  play?: boolean;
 };
 export type Bookmark = { start: number; text: string; note: string };
 export type BookmarkOperation =

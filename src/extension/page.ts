@@ -2,7 +2,7 @@ import type { Control, Cue, Track } from "../types";
 // These functions are serialized by Chrome. Keep them self-contained (no runtime imports).
 export async function inspectPage() {
   const pageUrl = location.href;
-  const title = document.title;
+  let title = document.title;
   const videos = Array.from(
     document.querySelectorAll<HTMLVideoElement>("video"),
   );
@@ -58,6 +58,7 @@ export async function inspectPage() {
       bvid?: string;
       cid?: number;
       videoData?: {
+        title?: string;
         aid?: number;
         bvid?: string;
         cid?: number;
@@ -75,6 +76,12 @@ export async function inspectPage() {
       (part === 1 ? data?.videoData?.cid ?? data?.cid : undefined);
     const aid = data?.videoData?.aid ?? data?.aid;
     pending = !cid || !bvid || (!!urlBvid && urlBvid !== bvid);
+    // The browser tab title includes Bilibili's category/SEO suffix. Read the
+    // actual video title, but never reuse metadata from the previous SPA route.
+    if (!urlBvid || urlBvid === bvid) {
+      title = data?.videoData?.title?.trim() ||
+        document.querySelector<HTMLHeadingElement>("h1.video-title")?.textContent?.trim() || title;
+    }
     if (cid && bvid && (!urlBvid || urlBvid === bvid)) {
       pending = true;
       try {
@@ -248,6 +255,7 @@ export async function controlVideo(
     // An explicit seek takes precedence over playback automation in any panel.
     if (previous) remove(previous);
     video.currentTime = Math.max(0, command.value!);
+    if (command.play) await video.play();
   }
   if (command.kind === "toggle") {
     if (video.paused) await video.play();

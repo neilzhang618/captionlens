@@ -27,11 +27,21 @@ if (scope.__captionLensEmbedded) {
   const container = document.createElement("div");
   shadow.append(style, container);
   const root = createRoot(container);
+  let returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  shadow.addEventListener("focusin", (event) => {
+    const previous = (event as FocusEvent).relatedTarget;
+    if (previous instanceof HTMLElement && previous !== host && !shadow.contains(previous)) returnFocus = previous;
+  });
   let generation = 0;
+  let renderPending = false;
 
   function mount() {
     const bili = /(^|\.)bilibili\.com$/.test(location.hostname);
     const youtube = /(^|\.)youtube\.com$/.test(location.hostname);
+    // Bilibili hydrates server-rendered markup after document_idle. Inserting
+    // our panel before Vue takes over invalidates hydration and can mount its
+    // header twice, clearing the navigation. Wait for Vue to remove this marker.
+    if (bili && document.querySelector('#app[data-server-rendered="true"]')) return;
     // Bilibili's right column, below the author and above the danmaku list.
     // Other extensions' widgets are left intact.
     const anchor = bili
@@ -48,19 +58,32 @@ if (scope.__captionLensEmbedded) {
       if (video) video.insertAdjacentElement("afterend", host);
       else document.body.prepend(host);
     }
+    if (renderPending && host.isConnected) {
+      renderPending = false;
+      root.render(<App key={++generation} embedded onClose={close} />);
+    }
   }
   const observer = new MutationObserver(mount);
   function close() {
+    const hadFocus = document.activeElement === host;
     observer.disconnect();
     root.unmount();
     host.remove();
     delete scope.__captionLensEmbedded;
+    if (hadFocus) {
+      const target = returnFocus?.isConnected && returnFocus !== document.body
+        ? returnFocus : document.querySelector<HTMLVideoElement>("video[controls]");
+      target?.focus({ preventScroll: true });
+    }
   }
   function refresh() {
+    renderPending = true;
     mount();
-    root.render(<App key={++generation} embedded onClose={close} />);
   }
   scope.__captionLensEmbedded = { refresh, close };
   refresh();
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true,
+    attributes: true, attributeFilter: ["data-server-rendered"],
+  });
 }

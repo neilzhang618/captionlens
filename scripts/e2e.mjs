@@ -78,6 +78,11 @@ async function test(name, fn) {
   results.push(name);
   console.log("PASS " + name);
 }
+async function clickCueAction(host, name) {
+  const button = host.getByRole("button", {name, exact:true});
+  await button.locator("xpath=ancestor::article").hover();
+  await button.click();
+}
 async function until(fn, timeout = 10000) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -85,6 +90,41 @@ async function until(fn, timeout = 10000) {
     await new Promise((r) => setTimeout(r, 80));
   }
   throw new Error("Condition timed out");
+}
+async function checkCaptionSelection(host, media) {
+  const setTime = async time => {
+    await media.evaluate((video, time) => {
+      video.pause();
+      video.currentTime = time;
+      video.dispatchEvent(new Event("timeupdate"));
+    }, time);
+    const stamp = String(Math.floor(time / 60)).padStart(2, "0") + ":" + String(Math.floor(time % 60)).padStart(2, "0");
+    await until(async () => (await host.locator(".play-time").innerText()).startsWith(stamp + " /"));
+  };
+  // The demo/native fixture has 14 cues, each ending 0.2s before the next.
+  for (const [time, index] of [[0,0],[5.9,0],[6,1],[11.9,1],[84,13],[7,1],[3,0]]) {
+    await setTime(time);
+    assert.equal(await host.locator(".cue.active").count(), 1);
+    assert.equal(await host.locator(".cue.active").getAttribute("data-index"), String(index));
+    assert.equal(await host.locator('.cue[aria-current="true"]').count(), 1);
+  }
+  const first = host.locator('.cue[data-index="0"]');
+  const playingFrom = start => until(async () => await media.evaluate((video, start) =>
+    !video.paused && video.currentTime >= start && video.currentTime < start + 1, start));
+  await first.locator(".cue-text").click();
+  await playingFrom(0);
+  // Clicking the already-selected cue while playing must rewind, not toggle.
+  await media.evaluate(video => {video.currentTime = 3;});
+  await first.locator(".cue-text").click();
+  await playingFrom(0);
+  await setTime(3);
+  await first.locator(".cue-time").click();
+  await playingFrom(0);
+  // An ended video retains its last cue, which can also be replayed.
+  await setTime(84);
+  await host.locator(".cue.active .cue-text").click();
+  await playingFrom(78);
+  await setTime(0);
 }
 try {
   context = await chromium.launchPersistentContext(profile, {
@@ -107,11 +147,21 @@ try {
         document.querySelectorAll(".cue").length === 14 &&
         document.querySelector("video").duration === 84,
     );
+    assert.equal(await page.locator(".translation").count(), 0, "Bilingual display starts disabled");
+  });
+  await test("预览字幕跨间隙保持选中，点击已选字幕或时间戳从句首播放", async () => {
+    await checkCaptionSelection(page, page.locator("video"));
   });
   await test("搜索译文和清除过滤", async () => {
+    assert.equal(await page.getByRole("textbox", { name: "搜索字幕" }).count(), 0);
+    await page.getByRole("button", { name: "搜索字幕", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索字幕" }).fill("完美");
     assert.equal(await page.locator(".cue").count(), 1);
     await page.getByRole("button", { name: "清除搜索" }).click();
+    assert.equal(await page.locator(".cue").count(), 14);
+    await page.getByRole("textbox", { name: "搜索字幕" }).fill("完美");
+    await page.getByRole("button", { name: "搜索字幕", exact: true }).click();
+    assert.equal(await page.getByRole("textbox", { name: "搜索字幕" }).count(), 0);
     assert.equal(await page.locator(".cue").count(), 14);
   });
   await test("点击字幕控制真实视频时间", async () => {
@@ -127,11 +177,11 @@ try {
           (await page.locator("video").evaluate((v) => v.currentTime)) - 36,
         ) < 0.3,
     );
+    assert.equal(await page.locator("video").evaluate(v => v.paused), false);
+    await page.locator("video").evaluate(v => v.pause());
   });
   await test("收藏、笔记输入与刷新持久化", async () => {
-    await page
-      .getByRole("button", { name: "收藏第 7 句", exact: true })
-      .click();
+    await clickCueAction(page, "收藏第 7 句");
     await page.getByRole("button", { name: "学习笔记", exact: false }).click();
     await page
       .getByRole("textbox", { name: "笔记 1", exact: true })
@@ -147,6 +197,11 @@ try {
     await page.getByRole("button", { name: /^字幕\s*14$/ }).click();
   });
   await test("SRT 导出包含双语与有效时间戳", async () => {
+    await page.getByRole("button", { name: "字幕与译文设置", exact: true }).click();
+    const bilingual = page.getByRole("button", { name: "双语", exact: true });
+    assert.equal(await bilingual.getAttribute("aria-pressed"), "false");
+    await bilingual.click();
+    await page.getByRole("button", { name: "字幕与译文设置", exact: true }).click();
     await page.getByRole("button", { name: "阅读设置", exact: true }).click();
     await page.getByRole("button", { name: "导出", exact: true }).click();
     const pending = page.waitForEvent("download");
@@ -219,6 +274,9 @@ try {
     await rootCdp.send("Extensions.triggerAction", { id, targetId: targetInfo.targetId });
     await until(async () => await page.locator("#captionlens-embedded .cue").count() === 14);
     assert.equal(await page.locator("#captionlens-embedded").count(), 1);
+    await test("页面内字幕跨间隙保持选中，当前句可重复播放", async () => {
+      await checkCaptionSelection(page.locator("#captionlens-embedded"), page.locator("video"));
+    });
     await page.getByRole("button", { name: "关闭页面字幕栏" }).click();
     assert.equal(await page.locator("#captionlens-embedded").count(), 0);
   });
@@ -234,7 +292,11 @@ try {
     assert.equal(await panel.locator(".cue").count(), 14);
     await until(async () => await page.locator("video").evaluate((v) => v.textTracks[0].mode) === "disabled");
   });
+  await test("侧栏字幕跨间隙保持选中，当前句可重复播放", async () => {
+    await checkCaptionSelection(panel, page.locator("video"));
+  });
   await test("扩展搜索、跨标签页跳转与播放速度", async () => {
+    await panel.getByRole("button", { name: "搜索字幕", exact: true }).click();
     await panel.getByRole("textbox", { name: "搜索字幕" }).fill("perfect");
     assert.equal(await panel.locator(".cue").count(), 1);
     await panel
@@ -249,6 +311,8 @@ try {
           (await page.locator("video").evaluate((v) => v.currentTime)) - 36,
         ) < 0.3,
     );
+    assert.equal(await page.locator("video").evaluate(v => v.paused), false);
+    await page.locator("video").evaluate(v => v.pause());
     await panel.getByLabel("播放速度").selectOption("1.5");
     await until(
       async () =>
@@ -257,9 +321,7 @@ try {
     await panel.getByRole("button", { name: "清除搜索" }).click();
   });
   await test("扩展循环播放与取消", async () => {
-    await panel
-      .getByRole("button", { name: "循环第 7 句", exact: true })
-      .click();
+    await clickCueAction(panel, "循环第 7 句");
     await page.locator("video").evaluate((v) => {
       v.currentTime = 43;
     });
@@ -390,7 +452,7 @@ try {
       else if (u.hostname === "www.bilibili.com")
         await route.fulfill({
           contentType: "text/html",
-          body: '<title>Bili fixture</title><style>body{display:flex;gap:24px;align-items:flex-start}video{width:640px}aside{width:350px}button{background:red!important}</style><video src="/fixture.mp4" controls></video><aside class="right-container-inner"><div>Author</div><div id="danmukuBox"><div id="other-widget">Existing widget</div></div></aside><script>window.__INITIAL_STATE__={videoData:{bvid:"BVfixture",pages:[{page:1,cid:10},{page:2,cid:20}]}};document.querySelector("video").addEventListener("loadedmetadata",function(){this.currentTime=47})</script>',
+          body: '<meta charset="utf-8"><title>Bili fixture_游戏热门视频</title><style>body{display:flex;gap:24px;align-items:flex-start}video{width:640px}aside{width:350px}button{background:red!important}</style><video src="/fixture.mp4" controls></video><aside class="right-container-inner"><div>Author</div><div id="danmukuBox"><div id="other-widget">Existing widget</div></div></aside><script>window.__INITIAL_STATE__={videoData:{title:"Bili fixture",bvid:"BVfixture",pages:[{page:1,cid:10},{page:2,cid:20}]}};document.querySelector("video").addEventListener("loadedmetadata",function(){this.currentTime=47})</script>',
         });
       else if (u.hostname === "api.bilibili.com") {
         assert.equal(u.pathname, "/x/player/wbi/v2", "Never use the legacy player endpoint");
@@ -444,6 +506,9 @@ try {
     const targets = await rootCdp.send("Target.getTargets", { filter: [{ type: "tab", exclude: false }] });
     const target = targets.targetInfos.find(t => t.url === bili.url());
     const host = bili.locator("#captionlens-embedded");
+    assert.equal(sources[0].title, "Bili fixture");
+    assert.equal(await host.locator("h2").innerText(), "Bili fixture");
+    assert.equal(await bili.title(), "Bili fixture_游戏热门视频");
     assert.equal(await host.evaluate(el => el.parentElement.id), "danmukuBox");
     assert.equal(await bili.locator("#other-widget").innerText(), "Existing widget");
     const caption = host.getByRole("button", { name: "固定字幕", exact: true });
@@ -472,10 +537,13 @@ try {
       await host.getByLabel("导入译文文件").setInputFiles({name:"translation.vtt",mimeType:"text/vtt",buffer:Buffer.from("WEBVTT\n\n00:00.000 --> 01:24.000\n双语译文\n")});
       await until(async () => await host.locator(".bilingual-cue").count() === 40);
       assert(parseFloat(await host.locator(".translation").first().evaluate(el => getComputedStyle(el).fontSize)) >= 16);
+      await host.getByRole("button", {name:"字幕与译文设置",exact:true}).click();
       await host.getByRole("button", {name:"双语",exact:true}).click();
       await until(async () => await host.locator(".single-language").count() === 40);
     });
     await caption.click();
+    await until(async () => !(await bili.locator("video").evaluate(v => v.paused)));
+    await bili.locator("video").evaluate(v => v.pause());
     await host.getByLabel("播放速度").selectOption("1.5");
     await until(async () => await bili.locator("video").evaluate(v => v.playbackRate) === 1.5);
     await host.getByRole("button", { name: "打开侧栏", exact: true }).click();

@@ -18,6 +18,11 @@ async function until(fn, timeout = 12000) {
   throw new Error("Regression condition timed out");
 }
 async function test(name, fn) { await fn(); results.push(name); console.log("PASS " + name); }
+async function clickCueAction(host, name) {
+  const button = host.getByRole("button", {name, exact:true});
+  await button.locator("xpath=ancestor::article").hover();
+  await button.click();
+}
 try {
   context = await chromium.launchPersistentContext(profile, {
     channel: "chromium", headless: true, viewport: { width: 1200, height: 900 },
@@ -31,6 +36,18 @@ try {
   const media = await readFile(resolve(dist, "demo.mp4"));
   let temporaryFailures = 0;
   let subtitleGate;
+  const subtitleGates = new Map();
+  let subtitleRevision = 0;
+  function holdSubtitle(bvid) {
+    let release;
+    const gate = { bvid, seen: false, fail: false, wait: new Promise(resolve => { release = resolve; }),
+      started: () => { gate.seen = true; }, release: () => {
+        if (subtitleGates.get(bvid) === gate) subtitleGates.delete(bvid);
+        release();
+      } };
+    subtitleGates.set(bvid, gate);
+    return gate;
+  }
   const headers = { "access-control-allow-origin": "https://www.bilibili.com", "access-control-allow-credentials": "true" };
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
@@ -44,23 +61,32 @@ try {
     if (url.hostname === "api.bilibili.com") {
       const bvid = url.searchParams.get("bvid");
       if (bvid === "BVtemporary" && temporaryFailures++ === 0) return route.abort("failed");
+      const languages = bvid.startsWith("BVlanguages") ? [
+        { id_str: bvid + "-en", lan: "ai-en", lan_doc: "English", subtitle_url: "//i0.hdslb.com/" + bvid + "-en.json" },
+        { id_str: bvid + "-ja", lan: "ja", lan_doc: "日本語", subtitle_url: "//i0.hdslb.com/" + bvid + "-ja.json" },
+      ] : [];
       return route.fulfill({ headers, json: { code: 0, data: { bvid, cid: Number(url.searchParams.get("cid")), subtitle: { subtitles: [
+        ...languages,
         { id_str: bvid, lan: "zh-CN", lan_doc: "中文", subtitle_url: "//i0.hdslb.com/" + bvid + ".json" },
       ] } } } });
     }
     if (url.hostname === "i0.hdslb.com") {
       const bvid = url.pathname.slice(1, -5);
-      if (subtitleGate && bvid === (subtitleGate.bvid ?? "BVreviewA")) {
-        const gate = subtitleGate;
+      if (bvid === "BVlanguagesBroken-en") return route.fulfill({status:503,headers,body:"Unavailable"});
+      const gate = subtitleGates.get(bvid) ?? (subtitleGate && bvid === (subtitleGate.bvid ?? "BVreviewA") ? subtitleGate : undefined);
+      if (gate) {
         gate.started();
         await gate.wait;
+        if (gate.fail) return route.fulfill({status:503,headers,body:"Delayed failure"});
       }
       const step = bvid === "BVlong" ? 0.12 : 2;
-      return route.fulfill({ headers, json: { body: Array.from({length: bvid === "BVlong" ? 645 : 40}, (_, i) => ({from:i*step,to:i*step+step*0.9,content:bvid + " caption " + i})) } });
+      const version = bvid === "BVlanguagesSlow" ? " revision " + subtitleRevision : "";
+      return route.fulfill({ headers, json: { body: Array.from({length: bvid === "BVlong" ? 645 : 40}, (_, i) => ({from:i*step,to:i*step+step*0.9,content:bvid + version + " caption " + i})) } });
     }
     if (url.pathname === "/captions.vtt") return route.fulfill({ contentType: "text/vtt", body: "WEBVTT\n\n00:00.000 --> 00:02.000\nNative dialogue\n" });
     if (url.pathname === "/empty") return route.fulfill({contentType:"text/html",body:"<title>No video</title><p>No video here</p>"});
     const bvid = url.pathname.match(/\/video\/(BV\w+)/)?.[1];
+    if (bvid === "BVhydrate") return route.fulfill({ contentType: "text/html", body: '<title>Hydration fixture</title><div id="app" data-server-rendered="true"><header id="biliMainHeader">Native navigation</header><video src="/fixture.mp4" controls></video><aside class="right-container-inner"><div id="danmukuBox"></div></aside></div><script>window.__INITIAL_STATE__={videoData:{bvid:"BVhydrate",cid:10}}</script>' });
     const metadata = bvid ? "window.__INITIAL_STATE__={videoData:{bvid:" + JSON.stringify(bvid) + ",pages:[{page:1,cid:10},{page:2,cid:20}]}}" : "";
     const setup = bvid === "BVslow" ? "setTimeout(()=>{" + metadata + "},8000)" : metadata;
     return route.fulfill({ contentType: "text/html", body: '<title>' + (bvid ?? "Native video") + '</title><style>body{display:flex;align-items:flex-start;gap:20px}video{width:600px}aside{width:350px}</style><video src="/fixture.mp4" controls>' + (!bvid ? '<track kind="subtitles" label="English" srclang="en" src="/captions.vtt">' : '') + '</video><aside class="right-container-inner"><div id="danmukuBox"></div></aside><script>' + setup + '</script>' });
@@ -101,6 +127,197 @@ try {
     return positions[0];
   }
   if (!process.argv.includes("--tabs-only")) {
+  await test("多语言默认中文主轨、英文副轨，页面与侧栏均不开双语", async () => {
+    const page = await videoPage("BVlanguages");
+    const embedded = page.locator("#captionlens-embedded");
+    await embedded.getByRole("button", {name:"打开侧栏",exact:true}).click();
+    const panel = await panelInWindow((await tabInfo(page)).windowId);
+    for (const host of [embedded, panel]) {
+      await host.getByRole("button", {name:"字幕与译文设置",exact:true}).click();
+      const bilingual = host.getByRole("button", {name:"双语",exact:true});
+      const defaults = async () => {
+        assert.equal(await host.getByLabel("字幕轨道",{exact:true}).inputValue(),"bilibili-BVlanguages");
+        assert.equal(await host.getByLabel("译文轨道",{exact:true}).inputValue(),"bilibili-BVlanguages-en");
+        assert.equal(await host.locator(".cue-text").first().innerText(),"BVlanguages caption 0");
+        assert.equal(await host.locator(".translation").count(),0);
+        assert.equal(await bilingual.getAttribute("aria-pressed"),"false");
+        await until(async () => !(await bilingual.isDisabled()));
+      };
+      await defaults();
+      await bilingual.click();
+      await until(async () => await host.locator(".translation").count() === 40);
+      assert.equal(await host.locator(".translation").first().innerText(),"BVlanguages-en caption 0");
+      await host.getByRole("button", {name:"重新读取字幕",exact:true}).click();
+      await until(async () => await bilingual.getAttribute("aria-pressed") === "false");
+      await defaults();
+    }
+    await panel.close();
+    await page.close();
+  });
+  await test("默认英文轨读取失败仍显示中文主轨", async () => {
+    const page = await videoPage("BVlanguagesBroken");
+    const host = page.locator("#captionlens-embedded");
+    assert.equal(await host.locator(".cue-text").first().innerText(),"BVlanguagesBroken caption 0");
+    await host.getByRole("alert").waitFor();
+    assert.match(await host.getByRole("alert").innerText(),/英文译文读取失败/);
+    assert.equal(await host.locator(".translation").count(),0);
+    await page.close();
+  });
+  await test("慢英文不阻塞两种模式的中文首屏、刷新及操作", async () => {
+    let gate = holdSubtitle("BVlanguagesSlow-en");
+    let page, panel;
+    try {
+      page = await videoPage("BVlanguagesSlow");
+      const embedded = page.locator("#captionlens-embedded");
+      await embedded.getByRole("button", {name:"打开侧栏",exact:true}).click();
+      panel = await panelInWindow((await tabInfo(page)).windowId);
+      await until(() => gate.seen);
+      for (const host of [embedded, panel]) {
+        await host.getByRole("button", {name:"字幕与译文设置",exact:true}).click();
+        assert.equal(await host.getByTestId("caption-list").getAttribute("aria-busy"),"false");
+        assert.equal(await host.getByLabel("字幕轨道",{exact:true}).inputValue(),"bilibili-BVlanguagesSlow");
+        assert.equal(await host.getByLabel("译文轨道",{exact:true}).inputValue(),"bilibili-BVlanguagesSlow-en");
+        assert.match(await host.getByRole("button", {name:"双语",exact:true}).getAttribute("title"),/正在读取英文/);
+        await host.getByRole("button", {name:"下一句",exact:true}).click();
+        await until(async () => await host.locator(".cue.active").getAttribute("data-index") !== "0");
+      }
+      gate.release();
+      for (const host of [embedded, panel]) {
+        const bilingual = host.getByRole("button", {name:"双语",exact:true});
+        await until(async () => !(await bilingual.isDisabled()));
+        assert.equal(await bilingual.getAttribute("aria-pressed"),"false");
+        await bilingual.click();
+        assert.equal(await host.locator(".translation").first().innerText(),"BVlanguagesSlow-en caption 0");
+      }
+      for (const host of [embedded, panel]) {
+        gate = holdSubtitle("BVlanguagesSlow-en");
+        subtitleRevision++;
+        await host.getByRole("button", {name:"重新读取字幕",exact:true}).click();
+        await until(() => gate.seen);
+        await until(async () => await host.locator(".cue-text").first().innerText() === "BVlanguagesSlow revision " + subtitleRevision + " caption 0");
+        assert.equal(await host.getByTestId("caption-list").getAttribute("aria-busy"),"false");
+        assert.equal(await host.locator(".translation").count(),0);
+        gate.release();
+        await until(async () => !(await host.getByRole("button", {name:"双语",exact:true}).isDisabled()));
+      }
+    } finally { gate.release(); subtitleGate = undefined; await panel?.close(); await page?.close(); }
+  });
+  await test("慢英文不覆盖手动主轨、副轨、清除选择或导入字幕", async () => {
+    const page = await videoPage("BVlanguagesChoices");
+    const host = page.locator("#captionlens-embedded");
+    await host.getByRole("button", {name:"字幕与译文设置",exact:true}).click();
+    let gate;
+    try {
+      for (const choice of ["primary","secondary","clear","import-secondary","import-primary"]) {
+        gate = holdSubtitle("BVlanguagesChoices-en");
+        await host.getByRole("button", {name:"重新读取字幕",exact:true}).click();
+        await until(() => gate.seen);
+        await until(async () => await host.getByTestId("caption-list").getAttribute("aria-busy") === "false");
+        if (choice === "primary") await host.getByLabel("字幕轨道",{exact:true}).selectOption("bilibili-BVlanguagesChoices-ja");
+        if (choice === "secondary") await host.getByLabel("译文轨道",{exact:true}).selectOption("bilibili-BVlanguagesChoices-ja");
+        if (choice === "clear") {
+          await host.getByLabel("译文轨道",{exact:true}).selectOption("");
+          gate.fail = true; // An obsolete failure must not create an alert either.
+        }
+        if (choice.startsWith("import-")) {
+          await host.getByLabel(choice === "import-primary" ? "导入字幕文件" : "导入译文文件",{exact:true}).setInputFiles({
+            name:"manual.vtt",mimeType:"text/vtt",buffer:Buffer.from("WEBVTT\n\n00:00.000 --> 01:24.000\nManual caption\n"),
+          });
+        }
+        await until(async () => await host.getByTestId("caption-list").getAttribute("aria-busy") === "false");
+        const response = page.waitForResponse(response => response.url().endsWith("/BVlanguagesChoices-en.json"));
+        gate.release();
+        await (await response).finished();
+        if (choice === "primary") {
+          const bilingual = host.getByRole("button",{name:"双语",exact:true});
+          await until(async () => !(await bilingual.isDisabled()));
+          assert.equal(await host.getByLabel("字幕轨道",{exact:true}).inputValue(),"bilibili-BVlanguagesChoices-ja");
+          assert.equal(await bilingual.getAttribute("aria-pressed"),"false");
+          await bilingual.click();
+          assert.equal(await host.locator(".translation").first().innerText(),"BVlanguagesChoices-en caption 0");
+        } else {
+          await page.waitForTimeout(250);
+          const expected = choice === "secondary" ? "bilibili-BVlanguagesChoices-ja" : choice === "import-secondary" ? "imported" : "";
+          assert.equal(await host.getByLabel("译文轨道",{exact:true}).inputValue(),expected);
+          assert.equal(await host.getByRole("alert").count(),0);
+          if (choice === "secondary") assert.equal(await host.locator(".translation").first().innerText(),"BVlanguagesChoices-ja caption 0");
+          if (choice === "import-secondary") assert.equal(await host.locator(".translation").first().innerText(),"Manual caption");
+          if (choice === "clear" || choice === "import-primary") assert.equal(await host.locator(".translation").count(),0);
+        }
+      }
+    } finally { gate?.release(); subtitleGate = undefined; await page.close(); }
+  });
+  await test("切换视频后旧英文响应不会覆盖新视频的译文", async () => {
+    const gate = holdSubtitle("BVlanguagesOld-en");
+    let page, panel;
+    try {
+      page = await videoPage("BVlanguagesOld");
+      await page.getByRole("button",{name:"打开侧栏",exact:true}).click();
+      panel = await panelInWindow((await tabInfo(page)).windowId);
+      await until(() => gate.seen);
+      // Reuse the document so its old fetches really complete after navigation.
+      await page.evaluate(() => {
+        history.pushState({},"","/video/BVlanguagesNew/");
+        window.__INITIAL_STATE__={videoData:{bvid:"BVlanguagesNew",pages:[{page:1,cid:10}]}};
+      });
+      await panel.getByRole("button",{name:"重新读取字幕",exact:true}).click();
+      const embedded = page.locator("#captionlens-embedded");
+      for (const host of [embedded, panel]) {
+        await until(async () => await host.locator(".cue-text").first().innerText() === "BVlanguagesNew caption 0");
+        await host.getByRole("button",{name:"字幕与译文设置",exact:true}).click();
+        await until(async () => !(await host.getByRole("button",{name:"双语",exact:true}).isDisabled()));
+      }
+      gate.release();
+      await page.waitForTimeout(500);
+      for (const host of [embedded, panel]) {
+        assert.equal(await host.getByLabel("译文轨道",{exact:true}).inputValue(),"bilibili-BVlanguagesNew-en");
+        assert.equal(await host.getByRole("alert").count(),0);
+        await host.getByRole("button",{name:"双语",exact:true}).click();
+        assert.equal(await host.locator(".translation").first().innerText(),"BVlanguagesNew-en caption 0");
+      }
+    } finally { gate.release(); subtitleGate = undefined; await panel?.close(); await page?.close(); }
+  });
+  await test("手动副轨仍加载时，旧默认英文失败不得留下错误", async () => {
+    const english = holdSubtitle("BVlanguagesRace-en");
+    const japanese = holdSubtitle("BVlanguagesRace-ja");
+    let page;
+    try {
+      page = await videoPage("BVlanguagesRace");
+      const host = page.locator("#captionlens-embedded");
+      await until(() => english.seen);
+      await host.getByRole("button", {name:"字幕与译文设置",exact:true}).click();
+      await host.getByLabel("译文轨道",{exact:true}).selectOption("bilibili-BVlanguagesRace-ja");
+      await until(() => japanese.seen);
+      assert.equal(await host.getByTestId("caption-list").getAttribute("aria-busy"),"true");
+      const response = page.waitForResponse(response => response.url().endsWith("/BVlanguagesRace-en.json"));
+      english.fail = true;
+      english.release();
+      await (await response).finished();
+      await page.waitForTimeout(250);
+      assert.equal(await host.getByRole("alert").count(),0,"The obsolete default must not report errors during an explicit choice");
+      japanese.release();
+      await until(async () => await host.locator(".translation").count() === 40);
+      assert.equal(await host.getByLabel("译文轨道",{exact:true}).inputValue(),"bilibili-BVlanguagesRace-ja");
+      assert.equal(await host.locator(".translation").first().innerText(),"BVlanguagesRace-ja caption 0");
+      assert.equal(await host.getByRole("alert").count(),0);
+    } finally { english.release(); japanese.release(); await page?.close(); }
+  });
+  await test("Bilibili 初始化完成前不插入字幕栏，属性变化后自动展开且保留页头", async () => {
+    const page = await context.newPage();
+    await page.goto("https://www.bilibili.com/video/BVhydrate/");
+    const original = await page.locator("#app").innerHTML();
+    const tab = await tabInfo(page);
+    // Exercise the real bundle before the site's hydration finishes, including
+    // manual activation. No arbitrary delay or synthetic readiness event.
+    await worker.evaluate(tabId => chrome.scripting.executeScript({target:{tabId},files:["embedded.js"]}), tab.id);
+    assert.equal(await page.locator("#captionlens-embedded").count(),0);
+    assert.equal(await page.locator("#app").innerHTML(),original);
+    await page.locator("#app").evaluate(app => app.removeAttribute("data-server-rendered"));
+    await until(async () => await page.locator("#captionlens-embedded .cue").count() === 40);
+    assert.equal(await page.locator("#biliMainHeader").innerText(),"Native navigation");
+    assert.equal(await page.locator("#biliMainHeader").isVisible(),true);
+    await page.close();
+  });
   const a = await videoPage("BVreviewA", "?spm_id_from=entry");
   const hostA = a.locator("#captionlens-embedded");
   await hostA.getByRole("button", {name:"打开侧栏",exact:true}).click();
@@ -108,7 +325,7 @@ try {
   const panelA = await panelInWindow(tabA.windowId);
   const keyA = "notes:v2:bilibili:BVreviewA:p1#0:0";
   for (const [mode, page, host] of [["页面内", a, hostA], ["侧栏", panelA, panelA]]) {
-    await test(mode + "字幕平滑跟随，滚轮锁定后仅按钮恢复，播放时保留时间", async () => {
+    await test(mode + "字幕快速跟随，布局切换立即定位，手动滚动保持锁定", async () => {
       if (mode === "侧栏") {
         await page.setViewportSize({width:350,height:760});
         // Emulate a narrow panel inside a full browser window, leaving room for
@@ -117,10 +334,10 @@ try {
         const target = targetInfos.find(target => target.url === page.url());
         const {windowId} = await cdp.send("Browser.getWindowForTarget", {targetId:target.targetId});
         await cdp.send("Browser.setWindowBounds", {windowId,bounds:{left:0,top:0,width:1280,height:960}});
-        await page.bringToFront();
       }
+      await page.bringToFront();
       const list = host.getByTestId("caption-list");
-      const follow = host.getByRole("button", {name:"自动跟随字幕",exact:true});
+      const follow = host.getByRole("button", {name:/自动跟随字幕/});
       const seek = async time => {
         await a.locator("video").evaluate((video, time) => {video.pause();video.currentTime=time;}, time);
         await until(async () => await host.locator(".cue.active").getAttribute("data-index") === String(Math.floor(time / 2)));
@@ -130,7 +347,7 @@ try {
         const target = list.scrollTop + row.getBoundingClientRect().top - list.getBoundingClientRect().top - (list.clientHeight - row.offsetHeight) / 2;
         return Math.abs(list.scrollTop - Math.max(0, Math.min(target, list.scrollHeight - list.clientHeight))) < 2;
       });
-      assert.equal(await host.getByPlaceholder("搜索字幕", {exact:true}).count(),1);
+      assert.equal(await host.getByPlaceholder("搜索字幕", {exact:true}).count(),0);
       assert.equal(await host.locator(".playback-options .follow").count(),1);
       assert.equal(await host.getByText("仅本地处理", {exact:true}).count(),0);
       assert.equal(await host.getByRole("button", {name:"导出",exact:true}).count(),0);
@@ -139,11 +356,24 @@ try {
         const mode = controls.querySelector(".mode-button").getBoundingClientRect();
         return status.right <= mode.left && Math.abs(status.top + status.height / 2 - mode.top - mode.height / 2) < 1;
       }));
+      assert.equal(await host.locator(".track-selects").count(),0);
+      assert.equal(await host.locator(".tools").isVisible(),false);
+      const tracksToggle = host.getByRole("button", {name:"字幕与译文设置",exact:true});
+      await tracksToggle.click();
+      assert.equal(await tracksToggle.getAttribute("aria-expanded"),"true");
+      assert.equal(await host.getByRole("button", {name:"双语",exact:true}).isDisabled(),true);
+      assert.match(await host.getByRole("button", {name:"双语",exact:true}).getAttribute("title"),/选择译文轨道/);
       assert(await host.locator(".track-selects").evaluate(row => {
         const button = row.querySelector("button").getBoundingClientRect();
         const track = row.querySelector("select").getBoundingClientRect();
         return button.right <= track.left && Math.abs(button.top + button.height / 2 - track.top - track.height / 2) < 1;
       }));
+      const selectedTrack = await host.getByLabel("字幕轨道", {exact:true}).inputValue();
+      await tracksToggle.click();
+      assert.equal(await tracksToggle.getAttribute("aria-expanded"),"false");
+      assert.equal(await host.locator(".tools").isVisible(),false);
+      await tracksToggle.click();
+      assert.equal(await host.getByLabel("字幕轨道", {exact:true}).inputValue(),selectedTrack);
       await seek(0);
       await until(centered);
       assert(await host.locator(".playback-row").evaluate(row => {
@@ -158,9 +388,36 @@ try {
       const pageTop = await page.evaluate(() => window.scrollY);
       await seek(54);
       await until(centered);
-      assert(await list.evaluate(list => new Set(list.followPositions).size > 3), "Following should animate through intermediate positions");
+      assert(await list.evaluate(list => new Set(list.followPositions).size <= 1), "Large jumps should snap without scrolling through intermediate captions");
+      await seek(40);
+      await until(centered);
+      await list.evaluate(list => {list.followPositions = [];});
+      await seek(42);
+      await until(centered);
+      const adjacentPositions = await list.evaluate(list => list.followPositions);
+      assert(new Set(adjacentPositions).size > 1, "Adjacent cues should retain a brief smooth transition: " + JSON.stringify(adjacentPositions));
       assert.equal(await follow.getAttribute("aria-pressed"), "true", "Programmatic scrolling must not lock following");
       assert.equal(await page.evaluate(() => window.scrollY), pageTop, "Following must not move the webpage");
+      await host.getByLabel("译文轨道").selectOption(selectedTrack);
+      await until(async () => await host.locator(".translation").count() === 40);
+      const bilingual = host.getByRole("button", {name:"双语",exact:true});
+      assert.equal(await bilingual.isDisabled(),false);
+      for (const pressed of ["false","true"]) {
+        const positions = await bilingual.evaluate(async button => {
+          button.click();
+          const positions = [];
+          for (let frame=0; frame<10; frame++) {
+            await new Promise(requestAnimationFrame);
+            positions.push(button.closest(".caption-panel").querySelector(".caption-list").scrollTop);
+          }
+          return positions;
+        });
+        assert.equal(await bilingual.getAttribute("aria-pressed"),pressed);
+        assert(Math.max(...positions)-Math.min(...positions)<1,"Bilingual toggles must reposition before paint without a slow scroll");
+        assert(await centered());
+      }
+      await host.getByLabel("译文轨道").selectOption("");
+      await until(centered);
       const followedTop = await list.evaluate(list => list.scrollTop);
       await list.hover();
       await page.mouse.wheel(0, -180);
@@ -179,7 +436,9 @@ try {
       await until(centered);
       assert.equal(await follow.innerText(), "自动跟随");
       // Interrupt an animation already in flight; no delayed snap back is allowed.
-      await seek(66);
+      await seek(28);
+      await until(centered);
+      await seek(30);
       await list.hover();
       await page.mouse.wheel(0, -100);
       await until(async () => await follow.getAttribute("aria-pressed") === "false");
@@ -192,6 +451,7 @@ try {
       assert.match(await host.locator(".cue.active .cue-time").innerText(), /^\d{2}:\d{2}$/);
       assert.equal(await host.locator(".equalizer").count(),0);
       await a.locator("video").evaluate(video => video.pause());
+      await host.getByRole("button", {name:"搜索字幕",exact:true}).click();
       await host.getByPlaceholder("搜索字幕", {exact:true}).fill("caption 2");
       assert.equal(await follow.innerText(), "搜索中");
       await host.getByRole("button",{name:"清除搜索"}).click();
@@ -256,14 +516,14 @@ try {
     });
   }
   await test("双面板交错收藏和编辑不丢笔记，并实时同步", async () => {
-    await hostA.getByRole("button", {name:"收藏第 1 句",exact:true}).click();
+    await clickCueAction(hostA,"收藏第 1 句");
     await panelA.getByRole("button", {name:"取消收藏第 1 句",exact:true}).waitFor();
-    await panelA.getByRole("button", {name:"收藏第 2 句",exact:true}).click();
+    await clickCueAction(panelA,"收藏第 2 句");
     await hostA.getByRole("button", {name:"取消收藏第 2 句",exact:true}).waitFor();
     await hostA.getByRole("button", {name:/学习笔记/}).click();
     await Promise.all([
       hostA.getByRole("textbox", {name:"笔记 1",exact:true}).fill("keep this edit"),
-      panelA.getByRole("button", {name:"收藏第 3 句",exact:true}).click(),
+      clickCueAction(panelA,"收藏第 3 句"),
     ]);
     await until(async () => {
       const record = await worker.evaluate(key => chrome.storage.local.get(key).then(saved => saved[key]), keyA);
@@ -272,8 +532,8 @@ try {
     await panelA.getByRole("button", {name:/学习笔记/}).click();
     await until(async () => await panelA.getByRole("textbox", {name:"笔记 1",exact:true}).inputValue() === "keep this edit");
     assert.equal(await hostA.getByRole("textbox", {name:/笔记 \d/}).count(), 3);
-    await hostA.getByRole("button", {name:/^字幕/}).click();
-    await panelA.getByRole("button", {name:/^字幕/}).click();
+    await hostA.getByRole("button", {name:/^字幕\s*\d+$/}).click();
+    await panelA.getByRole("button", {name:/^字幕\s*\d+$/}).click();
   });
   await test("换入口不丢笔记，旧键自动迁移且不同分 P 隔离", async () => {
     await a.goto("https://www.bilibili.com/video/BVreviewA/");
@@ -294,7 +554,7 @@ try {
   await hostA.getByRole("button", {name:"打开侧栏",exact:true}).click();
   await until(async () => await panelA.locator(".cue").count() === 40);
   await test("关闭非所有者面板不取消循环，SPA 后不残留旧循环", async () => {
-    await panelA.getByRole("button", {name:"循环第 7 句",exact:true}).click();
+    await clickCueAction(panelA,"循环第 7 句");
     await panelA.getByRole("button", {name:/单句循环中/}).waitFor();
     await hostA.getByRole("button", {name:"关闭页面字幕栏"}).click();
     await a.locator("video").evaluate(video => {video.currentTime=14;video.dispatchEvent(new Event("timeupdate"));});
@@ -307,15 +567,28 @@ try {
     await until(async () => await a.getByRole("button", {name:"BVnext caption 0",exact:true}).count() === 1);
     assert.equal(await a.locator("video").evaluate(video => video.currentTime), 50);
   });
-  await test("双语操作区不遮挡最后一行译文", async () => {
+  await test("字幕操作仅悬浮或键盘聚焦时出现，半透明且不占用字幕宽高", async () => {
     await hostA.getByLabel("导入译文文件").setInputFiles({name:"long.vtt",mimeType:"text/vtt",buffer:Buffer.from("WEBVTT\n\n00:00.000 --> 01:24.000\n甲乙丙丁戊己庚辛壬癸子丑寅卯辰甲乙丙丁戊己庚辛壬癸子丑寅卯辰\n")});
     await until(async () => await hostA.locator(".translation").count() === 40);
-    const overlap = await hostA.locator(".cue.active").evaluate(row => {
-      const text=row.querySelector(".translation").getBoundingClientRect();
-      const actions=row.querySelector(".cue-actions").getBoundingClientRect();
-      return actions.top < text.bottom;
-    });
-    assert.equal(overlap, false);
+    await hostA.getByRole("button", {name:"阅读设置",exact:true}).hover();
+    const row = hostA.locator(".cue.active");
+    const actions = row.locator(".cue-actions");
+    await until(async () => await actions.evaluate(el => getComputedStyle(el).opacity) === "0");
+    const measure = () => row.evaluate(row => ({height:row.getBoundingClientRect().height,
+      bodyWidth:row.querySelector(".cue-body").getBoundingClientRect().width,
+      textWidth:row.querySelector(".cue-text").getBoundingClientRect().width}));
+    const before = await measure();
+    assert(Math.abs(before.bodyWidth-before.textWidth)<1);
+    assert.equal(await actions.evaluate(el => getComputedStyle(el).position),"absolute");
+    assert.equal(await actions.evaluate(el => getComputedStyle(el).pointerEvents),"none");
+    await row.hover();
+    await until(async () => await actions.evaluate(el => getComputedStyle(el).opacity) === "1");
+    assert.deepEqual(await measure(),before,"Hover must not reflow the captions");
+    assert.match(await actions.evaluate(el => getComputedStyle(el).backgroundColor),/0\.78/);
+    await hostA.getByRole("button", {name:"阅读设置",exact:true}).hover();
+    await actions.locator("button").first().focus();
+    await until(async () => await actions.evaluate(el => getComputedStyle(el).opacity) === "1");
+    assert.deepEqual(await measure(),before,"Keyboard focus must not reflow the captions");
     await mkdir(output,{recursive:true});
     await a.screenshot({path:resolve(output,"review-bilingual.png"),fullPage:true});
   });
@@ -359,7 +632,7 @@ try {
     await until(async () => await list.evaluate(list => list.scrollTop) > 10000);
     await host.getByRole("button", {name:/学习笔记/}).click();
     assert(await returnToCaptions(host) > 10000);
-    await host.getByRole("button", {name:"自动跟随字幕",exact:true}).click();
+    await host.getByRole("button", {name:/自动跟随字幕/}).click();
     await list.evaluate(list => {list.scrollTop=7500;});
     await host.getByRole("button", {name:/学习笔记/}).click();
     assert.equal(await returnToCaptions(host),7500);
@@ -376,7 +649,7 @@ try {
       // The YouTube embed fixture has a native track but no site player response.
       if (url.startsWith("http:")) {
         await until(async () => await page.getByRole("button",{name:"Native dialogue",exact:true}).count() === 1);
-        await page.getByRole("button",{name:"收藏第 1 句",exact:true}).click();
+        await clickCueAction(page,"收藏第 1 句");
         await page.getByRole("button",{name:"取消收藏第 1 句",exact:true}).waitFor();
       }
       await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,1200)));
@@ -414,6 +687,7 @@ try {
       for (const panel of [fontHost,fontPanel]) assert.equal(await panel.getByRole("slider", {name:"字幕字号"}).inputValue(),String(size));
     }
     for (const host of [fontHost,fontPanel]) {
+      await host.getByRole("button", {name:"字幕与译文设置",exact:true}).click();
       await host.getByLabel("译文轨道").selectOption("");
       await host.getByRole("button", {name:"收起设置",exact:true}).click();
     }

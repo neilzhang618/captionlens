@@ -102,7 +102,7 @@ describe("播放与双语时间轴", () => {
     { start: 3, end: 4, text: "short" },
     { start: 12, end: 14, text: "end" },
   ];
-  it("在边界和间隙保持正确高亮，支持重叠字幕", () => {
+  it("区分实际播放区间与空隙，支持重叠字幕", () => {
     expect(activeCue(cues, -1)).toBe(-1);
     expect(activeCue(cues, 3)).toBe(1);
     expect(activeCue(cues, 4)).toBe(0);
@@ -123,11 +123,17 @@ describe("播放与双语时间轴", () => {
     expect(clock(3605)).toBe("1:00:05");
     expect(clock(NaN)).toBe("00:00");
   });
-  it("暂停在字幕间隙、开头或结尾时也能定位阅读位置", () => {
+  it("选中行保持到下一句开始，覆盖重叠、间隙、开头、结尾和向后跳转", () => {
     expect(nearbyCue([], 10)).toBe(-1);
     expect(nearbyCue(cues, -1)).toBe(0);
+    expect(nearbyCue(cues, 2.99)).toBe(0);
+    expect(nearbyCue(cues, 3)).toBe(1);
+    expect(nearbyCue(cues, 4)).toBe(1);
     expect(nearbyCue(cues, 11)).toBe(1);
+    expect(nearbyCue(cues, 12)).toBe(2);
     expect(nearbyCue(cues, 13)).toBe(2);
+    expect(nearbyCue(cues, 14)).toBe(2);
     expect(nearbyCue(cues, 100)).toBe(2);
+    expect(nearbyCue(cues, 1)).toBe(0);
   });
 });

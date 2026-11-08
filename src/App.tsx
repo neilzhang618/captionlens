@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Captions,
   Check,
   ChevronDown,
   Copy,
@@ -32,7 +33,6 @@ import type {
   VideoSource,
 } from "./types";
 import {
-  activeCue,
   nearbyCue,
   clock,
   exportCaptions,
@@ -50,6 +50,8 @@ import { demoCues, demoTranslation } from "./demo";
 import { documentKey } from "./lib/bookmarks";
 import { useBookmarks } from "./lib/useBookmarks";
 import { randomId } from "./lib/id";
+import { scrollTranscript } from "./lib/scroll";
+import { readPreferredTracks } from "./lib/tracks";
 const initialPlayback: Playback = {
   time: 0,
   duration: isExtension ? 0 : 84,
@@ -74,6 +76,16 @@ function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 export default function App({ embedded = false, onClose }: { embedded?: boolean; onClose?: () => void } = {}) {
+  const id = useId();
+  const settingsOpener = useRef<HTMLButtonElement | null>(null);
+  const settingsBox = useRef<HTMLDivElement>(null);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const exportMenu = useRef<HTMLDivElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const tracksButton = useRef<HTMLButtonElement>(null);
+  const tracksBox = useRef<HTMLDivElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const [cues, setCues] = useState<Cue[]>(isExtension ? [] : demoCues);
   const [translation, setTranslation] = useState<Cue[]>(
     isExtension ? [] : demoTranslation,
@@ -82,14 +94,18 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const [sources, setSources] = useState<VideoSource[]>([]);
   const [trackId, setTrackId] = useState("");
   const [translationId, setTranslationId] = useState("");
+  const [translationLoading, setTranslationLoading] = useState(false);
+  const pendingTranslation = useRef<object | null>(null);
   const [playback, setPlayback] = useState(initialPlayback);
   const [title, setTitle] = useState(
     isExtension ? "CaptionLens" : "给注意力一点空间",
   );
   const [docKey, setDocKey] = useState(isExtension ? "empty" : "demo-v1");
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [tracksOpen, setTracksOpen] = useState(false);
   const [view, setView] = useState<"captions" | "notes">("captions");
-  const [bilingual, setBilingual] = useState(true);
+  const [bilingual, setBilingual] = useState(false);
   const [follow, setFollow] = useState(true);
   const [loop, setLoop] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,10 +128,13 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const targetTab = useRef<number | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
   const positionedCues = useRef<Cue[] | null>(null);
+  const positionedIndex = useRef(-1);
+  const cancelFollowScroll = useRef<() => void>(() => {});
   const scrollPositions = useRef({ captions: 0, notes: 0 });
-  const previousView = useRef(view);
-  const active = activeCue(cues, playback.time);
-  const followIndex = active >= 0 ? active : nearbyCue(cues, playback.time);
+  // Keep the last started cue selected through gaps and after its end.
+  const active = nearbyCue(cues, playback.time);
+  const followIndex = active;
+  const followLabel = view === "notes" ? "笔记中" : query ? "搜索中" : follow ? "自动跟随" : "已锁定";
   const captionKey = (s: VideoSource) =>
     s.tabId + ":" + s.frameId + ":" + s.index;
   const translationMap = useMemo(
@@ -133,6 +152,76 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         ),
     [cues, translationMap, query],
   );
+  const captionLanguage = source?.tracks.find(track => track.id === trackId)?.language.replace(/^ai-/, "") ||
+    (!isExtension && docKey === "demo-v1" ? "en" : undefined);
+  const translationLanguage = source?.tracks.find(track => track.id === translationId)?.language.replace(/^ai-/, "") ||
+    (!isExtension && docKey === "demo-v1" ? "zh-CN" : undefined);
+  const cancelDefaultTranslation = useCallback(() => {
+    if (!pendingTranslation.current) return;
+    pendingTranslation.current = null;
+    setTranslationLoading(false);
+    setTranslationId("");
+  }, []);
+  const applyDefaultTracks = useCallback((data: Awaited<ReturnType<typeof readPreferredTracks>>) => {
+    cancelDefaultTranslation();
+    setCues(data.cues);
+    setTrackId(data.trackId);
+    setTranslation([]);
+    setTranslationId(data.translationId);
+    setBilingual(false);
+    if (!data.translationId) return;
+    const request = {};
+    pendingTranslation.current = request;
+    setTranslationLoading(true);
+    void data.translation.then(result => {
+      // A video change, import or explicit secondary choice supersedes this
+      // default. Changing only the main track may keep loading its translation.
+      if (pendingTranslation.current !== request) return;
+      pendingTranslation.current = null;
+      setTranslationLoading(false);
+      setTranslation(result.cues);
+      if (result.error) {
+        setTranslationId("");
+        setError(current => current || "英文译文读取失败：" + result.error);
+      }
+    });
+  }, [cancelDefaultTranslation]);
+  function toggleSettings(button: HTMLButtonElement) {
+    settingsOpener.current = button;
+    setHelp(!help);
+    setMenu(false);
+  }
+  function closeSettings() {
+    setHelp(false);
+    setMenu(false);
+    settingsOpener.current?.focus();
+  }
+  function closeExport() {
+    setMenu(false);
+    exportButton.current?.focus({ preventScroll: true });
+  }
+  function handlePanelKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const target = event.target as Node;
+    if (menu) closeExport();
+    else if (help && settingsBox.current?.contains(target)) closeSettings();
+    else if (searchOpen && searchInput.current?.parentElement?.contains(target)) {
+      setSearchOpen(false);
+      setQuery("");
+      searchButton.current?.focus({ preventScroll: true });
+    } else if (tracksOpen && tracksBox.current?.contains(target)) {
+      setTracksOpen(false);
+      tracksButton.current?.focus({ preventScroll: true });
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  useEffect(() => {
+    if (menu) exportMenu.current?.querySelector<HTMLButtonElement>("button")?.focus();
+  }, [menu]);
+  useEffect(() => {
+    if (help) settingsBox.current?.querySelector<HTMLInputElement>("input")?.focus();
+  }, [help]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 2600);
@@ -169,8 +258,11 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     list.current?.scrollTo({ top: scrollPositions.current[view], behavior: "instant" });
   }, [view]);
   useLayoutEffect(() => {
-    const changedView = previousView.current !== view;
-    previousView.current = view;
+    // Resizing/reflowing the list must reposition before paint, not animate
+    // through hundreds of rows after toggling translations or changing fonts.
+    positionedCues.current = null;
+  }, [cues, bilingual, translationMap, fontSize, view, follow, busy, query, searchOpen, tracksOpen, help]);
+  useLayoutEffect(() => {
     if (!follow || busy || query || view !== "captions" || followIndex < 0) return;
     const container = list.current;
     const row = container?.querySelector<HTMLElement>('[data-index="' + followIndex + '"]');
@@ -178,13 +270,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     // Scroll only the transcript, never move the host webpage or its player.
     const top = container.scrollTop + row.getBoundingClientRect().top -
       container.getBoundingClientRect().top - (container.clientHeight - row.offsetHeight) / 2;
-    const smooth = !changedView && positionedCues.current === cues &&
+    const smooth = positionedCues.current === cues && followIndex === positionedIndex.current + 1 &&
+      Math.abs(top - container.scrollTop) <= container.clientHeight / 2 &&
       !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     positionedCues.current = cues;
-    container.scrollTo({ top, behavior: smooth ? "smooth" : "instant" });
+    positionedIndex.current = followIndex;
+    const cancel = scrollTranscript(container, top, smooth);
+    cancelFollowScroll.current = cancel;
     // Cancel an in-flight animation when searching, leaving the list or locking.
-    return () => container.scrollTo({ top: container.scrollTop, behavior: "instant" });
-  }, [followIndex, follow, busy, query, view, cues, bilingual, translationMap, fontSize]);
+    return cancel;
+  }, [followIndex, follow, busy, query, view, cues, bilingual, translationMap, fontSize, searchOpen, tracksOpen, help]);
   function changeView(next: typeof view) {
     if (next === view) return;
     scrollPositions.current[view] = list.current?.scrollTop ?? 0;
@@ -194,6 +289,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     if (view !== "captions" || !follow) return;
     setFollow(false);
     // Stop immediately, before the next render; keep native wheel scrolling.
+    cancelFollowScroll.current();
     const container = list.current;
     container?.scrollTo({ top: container.scrollTop, behavior: "instant" });
   }
@@ -205,6 +301,10 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   );
   const control = useCallback(
     async (command: Control) => {
+      if (command.kind === "seek" || (command.kind === "loop" && command.value !== undefined)) {
+        positionedCues.current = null;
+        cancelFollowScroll.current();
+      }
       const requestId = ++controlGeneration.current;
       try {
         if (isExtension && source) {
@@ -216,7 +316,10 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         }
         else if (video.current) {
           const v = video.current;
-          if (command.kind === "seek") v.currentTime = command.value!;
+          if (command.kind === "seek") {
+            v.currentTime = command.value!;
+            if (command.play) await v.play();
+          }
           if (command.kind === "toggle") {
             if (v.paused) await v.play();
             else v.pause();
@@ -266,6 +369,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       } catch {
         if (live && requestId === controlGeneration.current) {
           generation.current++;
+          cancelDefaultTranslation();
           setBusy(false);
           setConnected(false);
           setCues([]);
@@ -289,8 +393,9 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         () => {},
       );
     };
-  }, [source, connected, owner]);
+  }, [source, connected, owner, cancelDefaultTranslation]);
   const loadSource = useCallback(async (next: VideoSource, token: number) => {
+    cancelDefaultTranslation();
     setSource(next);
     setConnected(true);
     setTitle(next.title);
@@ -299,24 +404,20 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     setTranslation([]);
     setTranslationId("");
     setTrackId("");
+    setBilingual(false);
     setQuery("");
     setLoop(null);
-    const first = next.tracks[0];
-    if (first) {
-      const data = await send<Cue[]>({
-        type: "track",
-        source: next,
-        track: first,
-      });
+    if (next.tracks.length) {
+      const data = await readPreferredTracks(next.tracks, track =>
+        send<Cue[]>({ type: "track", source: next, track }));
       if (token === generation.current) {
-        setCues(data);
-        setTrackId(first.id);
+        applyDefaultTracks(data);
       }
     } else
       setError(
         "已找到视频，但没有可读取的字幕。请先打开视频字幕再刷新，也可以导入 SRT / VTT 文件。",
       );
-  }, []);
+  }, [applyDefaultTracks, cancelDefaultTranslation]);
   const capture = useCallback(
     async (tabId?: number, previous?: VideoSource) => {
       if (!embedded) {
@@ -324,6 +425,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         targetTab.current = tabId;
       }
       const token = ++generation.current;
+      cancelDefaultTranslation();
       controlGeneration.current++;
       setBusy(true);
       setError("");
@@ -343,6 +445,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         setTrackId("");
         setTranslationId("");
         setDocKey("empty");
+        setBilingual(false);
         setConnected(false);
       }
       setLoop(null);
@@ -376,19 +479,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         const sameVideo = previous && next.tabId === previous.tabId && next.frameId === previous.frameId &&
           next.index === previous.index && next.pageUrl === previous.pageUrl;
         if (sameVideo) {
-          const first = next.tracks[0];
-          const data = first ? await send<Cue[]>({ type: "track", source: next, track: first }) : [];
+          const data = await readPreferredTracks(next.tracks, track =>
+            send<Cue[]>({ type: "track", source: next, track }));
           if (token !== generation.current) return;
           setSources(found);
           setSource(next);
           setConnected(true);
           setDocKey(documentKey(next));
-          setCues(data);
-          setTrackId(first?.id ?? "");
-          setTranslation([]);
-          setTranslationId("");
+          applyDefaultTracks(data);
           setQuery("");
-          if (!first) setError("已找到视频，但没有可读取的字幕。请先打开视频字幕再刷新，也可以导入 SRT / VTT 文件。");
+          if (!next.tracks.length) setError("已找到视频，但没有可读取的字幕。请先打开视频字幕再刷新，也可以导入 SRT / VTT 文件。");
         } else {
           setSources(found);
           await loadSource(next, token);
@@ -402,7 +502,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         if (token === generation.current) setBusy(false);
       }
     },
-    [loadSource, embedded],
+    [loadSource, embedded, applyDefaultTracks, cancelDefaultTranslation],
   );
   useEffect(() => {
     if (!isExtension) return;
@@ -453,6 +553,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     return () => {
       live = false;
       generation.current++;
+      pendingTranslation.current = null;
       chrome.storage.onChanged.removeListener(changed);
       if (!embedded && !explicit) {
         chrome.tabs.onActivated.removeListener(activated);
@@ -462,6 +563,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   }, [capture, embedded]);
   async function selectTrack(track: Track, secondary = false) {
     if (!source) return;
+    if (secondary) cancelDefaultTranslation();
     const token = ++generation.current;
     setBusy(true);
     setError("");
@@ -493,6 +595,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         throw new Error("请选择 10 MB 以内的字幕文件。");
       const data = parseCaptions(await file.text());
       if (token !== generation.current) return;
+      cancelDefaultTranslation();
       if (secondary) {
         setTranslation(data);
         setTranslationId("imported");
@@ -528,10 +631,10 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       : { kind: "add", item: { start: cue.start, text: cue.text, note: "" } });
     if (!exists) setToast("已加入学习笔记");
   }
-  function seek(index: number) {
+  function seek(index: number, play = false) {
     if (index >= 0 && cues[index]) {
       clearLoop();
-      void control({ kind: "seek", value: cues[index].start });
+      void control({ kind: "seek", value: cues[index].start, play });
     }
   }
   function repeat(index: number) {
@@ -553,7 +656,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     } catch {
       setError("浏览器未允许剪贴板写入，请使用导出 TXT。");
     }
-    setMenu(false);
+    closeExport();
   }
   function exportFile(format: "srt" | "vtt" | "txt") {
     const output =
@@ -567,7 +670,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       exportCaptions(output, format),
       title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 100) + "." + format,
     );
-    setMenu(false);
+    closeExport();
     setToast("字幕已导出");
   }
   function syncVideo() {
@@ -590,6 +693,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     <section
       className="caption-panel"
       aria-label="字幕工作区"
+      onKeyDown={handlePanelKeyDown}
       style={{ "--caption-size": fontSize + "px" } as React.CSSProperties}
     >
       <div className="panel-top">
@@ -600,9 +704,11 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             className="icon-button"
             title="阅读设置"
             aria-label="阅读设置"
-            onClick={() => { setHelp(!help); setMenu(false); }}
+            aria-expanded={help}
+            aria-controls={help ? id + "-settings" : undefined}
+            onClick={(event) => toggleSettings(event.currentTarget)}
           >
-            <Settings2 size={17} />
+            <Settings2 size={17} aria-hidden="true" />
           </button>
         </div>
         {!isExtension && (
@@ -614,7 +720,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         )}
       </div>
       {help && (
-        <div className="settings-box">
+        <div className="settings-box" id={id + "-settings"} ref={settingsBox} role="group" aria-label="阅读设置选项">
           <label>
             字幕字号{" "}
             <input
@@ -623,6 +729,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               min="16"
               max="24"
               value={fontSize}
+              aria-valuetext={fontSize + " 像素"}
               onChange={(e) => {
                 fontPreferenceVersion.current++;
                 setFontSize(+e.target.value);
@@ -635,34 +742,41 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
           </label>
           <div className="toolbar settings-actions">
             <button className="pill" onClick={() => importInput.current?.click()}>
-              <Upload size={13} />
+              <Upload size={13} aria-hidden="true" />
               导入
             </button>
-            <div className="menu-anchor">
+            <div className="menu-anchor" onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenu(false);
+            }}>
               <button
+                ref={exportButton}
                 className="pill"
                 disabled={!cues.length}
+                aria-expanded={menu}
+                aria-controls={menu ? id + "-export" : undefined}
                 onClick={() => setMenu(!menu)}
               >
-                <ArrowDownToLine size={14} />
+                <ArrowDownToLine size={14} aria-hidden="true" />
                 导出
-                <ChevronDown size={12} />
+                <ChevronDown size={12} aria-hidden="true" />
               </button>
               {menu && (
                 <>
                   <button
                     className="menu-backdrop"
                     aria-label="关闭导出菜单"
-                    onClick={() => setMenu(false)}
+                    title="关闭导出菜单"
+                    tabIndex={-1}
+                    onClick={closeExport}
                   />
-                  <div className="dropdown">
+                  <div className="dropdown" id={id + "-export"} ref={exportMenu} role="group" aria-label="导出选项">
                     {(["srt", "vtt", "txt"] as const).map((f) => (
                       <button key={f} onClick={() => exportFile(f)}>
                         导出 {f.toUpperCase()}
                       </button>
                     ))}
                     <button onClick={() => void copyAll()}>
-                      <Copy size={13} />
+                      <Copy size={13} aria-hidden="true" />
                       复制全部字幕
                     </button>
                   </div>
@@ -675,7 +789,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               title="导入译文（SRT / VTT）"
               onClick={() => translationInput.current?.click()}
             >
-              <Languages size={14} />
+              <Languages size={14} aria-hidden="true" />
               导入译文
             </button>
           </div>
@@ -685,67 +799,106 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               B 站和 YouTube 视频页自动连接；其他网站需点击扩展图标。嵌入视频请在原网站打开。
             </p>
           )}
-          <button className="text-button" onClick={() => { setHelp(false); setMenu(false); }}>
+          <button className="text-button" onClick={closeSettings}>
             收起设置
           </button>
         </div>
       )}
-      <div className="panel-tabs">
+      <div className="panel-tabs" role="group" aria-label="字幕视图与工具">
         <button
           className={view === "captions" ? "selected" : ""}
+          aria-pressed={view === "captions"}
+          aria-controls={id + "-list"}
           onClick={() => changeView("captions")}
         >
-          <FileText size={16} />
+          <FileText size={16} aria-hidden="true" />
           字幕<span>{cues.length}</span>
         </button>
         <button
           className={view === "notes" ? "selected" : ""}
+          aria-pressed={view === "notes"}
+          aria-controls={id + "-list"}
           onClick={() => changeView("notes")}
         >
-          <BookOpen size={16} />
+          <BookOpen size={16} aria-hidden="true" />
           学习笔记<span>{bookmarks.length}</span>
         </button>
-        <div className="panel-tabs-spacer" />
-        <button
-          className={"icon-button " + (busy ? "spinning" : "")}
-          aria-label="重新读取字幕"
-          title="重新读取字幕"
-          disabled={busy}
-          onClick={() =>
-            isExtension
-              ? (clearLoop(), void capture(source?.tabId, source ?? undefined))
-              : (setCues(demoCues),
-                setTranslation(demoTranslation),
-                setTitle("给注意力一点空间"),
-                setDocKey("demo-v1"),
-                setVideoUrl("./demo.mp4"),
-                clearLoop(),
-                setQuery(""),
-                setError(""))
-          }
-        >
-          <RefreshCw size={15} />
-        </button>
-      </div>
-      <div className="tools">
-        <label className="search">
-          <Search size={16} />
-          <input
+        <div className="panel-tabs-actions">
+          <button
+            className="icon-button"
+            aria-label="字幕与译文设置"
+            ref={tracksButton}
+            aria-expanded={tracksOpen}
+            aria-controls={tracksOpen ? id + "-tracks" : undefined}
+            title={tracksOpen ? "收起字幕与译文设置" : "字幕与译文设置"}
+            onClick={() => setTracksOpen(!tracksOpen)}
+          >
+            <Captions size={15} aria-hidden="true" />
+          </button>
+          <button
+            className="icon-button"
             aria-label="搜索字幕"
-            placeholder="搜索字幕"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              changeView("captions");
+            ref={searchButton}
+            aria-expanded={searchOpen}
+            aria-controls={searchOpen ? id + "-search" : undefined}
+            title={searchOpen ? "收起搜索字幕" : "搜索字幕"}
+            onClick={() => {
+              setSearchOpen(!searchOpen);
+              if (searchOpen) setQuery("");
             }}
-          />
-          {query && (
-            <button aria-label="清除搜索" onClick={() => setQuery("")}>
-              <X size={14} />
-            </button>
-          )}
-          <span className="key-hint">⌕</span>
-        </label>
+          >
+            <Search size={15} aria-hidden="true" />
+          </button>
+          <button
+            className={"icon-button " + (busy ? "spinning" : "")}
+            aria-label="重新读取字幕"
+            ref={refreshButton}
+            title="重新读取字幕"
+            disabled={busy}
+            onClick={() =>
+              isExtension
+                ? (clearLoop(), void capture(source?.tabId, source ?? undefined))
+                : (setCues(demoCues),
+                  setTranslation(demoTranslation),
+                  setBilingual(false),
+                  setTitle("给注意力一点空间"),
+                  setDocKey("demo-v1"),
+                  setVideoUrl("./demo.mp4"),
+                  clearLoop(),
+                  setQuery(""),
+                  setError(""))
+            }
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div className="tools" hidden={!searchOpen && !tracksOpen && sources.length <= 1}>
+        {searchOpen && (
+          <label className="search" id={id + "-search"}>
+            <Search size={16} aria-hidden="true" />
+            <input
+              aria-label="搜索字幕"
+              ref={searchInput}
+              aria-controls={id + "-list"}
+              placeholder="搜索字幕"
+              autoFocus
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                changeView("captions");
+              }}
+            />
+            {query && (
+              <button aria-label="清除搜索" title="清除搜索" onClick={() => {
+                setQuery("");
+                searchInput.current?.focus({ preventScroll: true });
+              }}>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </label>
+        )}
         {sources.length > 1 && (
           <select
             aria-label="选择视频"
@@ -772,154 +925,168 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             ))}
           </select>
         )}
-        <div className="track-selects">
-          <button
-            className={"pill " + (bilingual && translation.length ? "on" : "")}
-            onClick={() =>
-              translation.length
-                ? setBilingual(!bilingual)
-                : translationInput.current?.click()
-            }
-          >
-            <Languages size={14} />
-            双语
-          </button>
-          {!!source?.tracks.length && (<>
-            <select
-              aria-label="字幕轨道"
-              value={trackId}
-              disabled={busy}
-              onChange={(e) => {
-                const t = source.tracks.find((t) => t.id === e.target.value);
-                if (t) void selectTrack(t);
-              }}
+        {tracksOpen && (
+          <div className="track-selects" id={id + "-tracks"} ref={tracksBox} role="group" aria-label="字幕与译文选项">
+            <button
+              className={"pill " + (bilingual && translation.length ? "on" : "")}
+              disabled={!translation.length}
+              aria-pressed={bilingual && translation.length > 0}
+              title={translationLoading ? "正在读取英文译文…" : !translation.length ? "请先选择译文轨道，或在阅读设置中导入译文" : bilingual ? "隐藏译文" : "显示译文"}
+              onClick={() => setBilingual(!bilingual)}
             >
-              <option value="">选择字幕轨道</option>
-              {trackId === "imported" && (
-                <option value="imported">已导入字幕</option>
-              )}
-              {source.tracks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="译文轨道"
-              value={translationId}
-              disabled={busy}
-              onChange={(e) => {
-                const t = source.tracks.find((t) => t.id === e.target.value);
-                if (t) void selectTrack(t, true);
-                else {
-                  setTranslation([]);
-                  setTranslationId("");
-                }
-              }}
-            >
-              <option value="">选择译文（可选）</option>
-              {translationId === "imported" && (
-                <option value="imported">已导入译文</option>
-              )}
-              {source.tracks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </>)}
-        </div>
+              <Languages size={14} aria-hidden="true" />
+              双语
+            </button>
+            {!!source?.tracks.length && (<>
+              <select
+                aria-label="字幕轨道"
+                value={trackId}
+                disabled={busy}
+                onChange={(e) => {
+                  const t = source.tracks.find((t) => t.id === e.target.value);
+                  if (t) void selectTrack(t);
+                }}
+              >
+                <option value="">选择字幕轨道</option>
+                {trackId === "imported" && (
+                  <option value="imported">已导入字幕</option>
+                )}
+                {source.tracks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="译文轨道"
+                value={translationId}
+                disabled={busy}
+                onChange={(e) => {
+                  const t = source.tracks.find((t) => t.id === e.target.value);
+                  if (t) void selectTrack(t, true);
+                  else {
+                    cancelDefaultTranslation();
+                    setTranslation([]);
+                    setTranslationId("");
+                  }
+                }}
+              >
+                <option value="">选择译文（可选）</option>
+                {translationId === "imported" && (
+                  <option value="imported">已导入译文</option>
+                )}
+                {source.tracks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </>)}
+          </div>
+        )}
       </div>
+      <div role="status" aria-atomic="true" className="sr-only">
+        {busy ? "正在读取字幕…" : query.trim() ? "找到 " + filtered.length + " 条匹配字幕" : ""}
+      </div>
+      <p id={id + "-list-help"} className="sr-only">使用方向键或翻页键滚动，按 Tab 访问字幕和操作按钮。键盘浏览时暂停自动跟随。</p>
       {error && (
         <div className="error" role="alert">
           <span>{error}</span>
-          <button aria-label="关闭提示" onClick={() => setError("")}>
-            <X size={14} />
+          <button aria-label="关闭提示" title="关闭提示" onClick={() => {
+            setError("");
+            refreshButton.current?.focus({ preventScroll: true });
+          }}>
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       )}
-      <div className="caption-list" ref={list} data-testid="caption-list" aria-busy={busy}
+      <div className="caption-list" ref={list} id={id + "-list"} data-testid="caption-list" aria-busy={busy}
+        role="region" aria-label={view === "captions" ? "字幕列表" : "学习笔记列表"}
+        aria-describedby={id + "-list-help"} tabIndex={0}
+        onFocusCapture={event => {
+          if (event.target === event.currentTarget || (event.target as HTMLElement).matches(":focus-visible")) lockFollow();
+        }}
+        onKeyDown={event => {
+          if (event.target === event.currentTarget && ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) lockFollow();
+        }}
         onWheel={e => { if (!e.ctrlKey && (e.deltaY || e.deltaX)) lockFollow(); }}
         onTouchMove={lockFollow}
       >
         {busy && !cues.length && (
-          <div className="loading">
-            <LoaderCircle className="spinning" size={22} />
+          <div className="loading" aria-hidden="true">
+            <LoaderCircle className="spinning" size={22} aria-hidden="true" />
             正在读取字幕…
           </div>
         )}
         {view === "captions" &&
-          filtered.map(({ cue, index }) => (
-            <article
-              key={index}
-              data-index={index}
-              className={"cue " + (active === index ? "active " : "") +
-                (bilingual && translationMap[index] ? "bilingual-cue" : "single-language")}
-            >
-              <button
-                className="cue-time"
-                title={"跳转到 " + clock(cue.start)}
-                disabled={!connected}
-                onClick={() => seek(index)}
+          filtered.map(({ cue, index }) => {
+            const bookmarked = bookmarks.some(b => b.start === cue.start && b.text === cue.text);
+            const bookmarkLabel = (bookmarked ? "取消收藏" : "收藏") + "第 " + (index + 1) + " 句";
+            return (
+              <article
+                key={index}
+                data-index={index}
+                aria-current={active === index ? "true" : undefined}
+                className={"cue " + (active === index ? "active " : "") +
+                  (bilingual && translationMap[index] ? "bilingual-cue" : "single-language")}
               >
-                {clock(cue.start)}
-              </button>
-              <div className="cue-body">
                 <button
-                  className="cue-text"
+                  className="cue-time"
+                  title={"从 " + clock(cue.start) + " 开始播放"}
+                  aria-label={"从 " + clock(cue.start) + " 开始播放"}
                   disabled={!connected}
-                  onClick={() => seek(index)}
+                  onClick={() => seek(index, true)}
                 >
-                  <Highlight text={cue.text} query={query.trim()} />
+                  {clock(cue.start)}
                 </button>
-                {bilingual && translationMap[index] && (
-                  <p className="translation">
-                    <Highlight
-                      text={translationMap[index]}
-                      query={query.trim()}
-                    />
-                  </p>
-                )}
-                <div className="cue-actions">
+                <div className="cue-body">
                   <button
-                    aria-label={
-                      (bookmarks.some(
-                        (b) => b.start === cue.start && b.text === cue.text,
-                      )
-                        ? "取消收藏"
-                        : "收藏") +
-                      "第 " +
-                      (index + 1) +
-                      " 句"
-                    }
-                    className={
-                      bookmarks.some(
-                        (b) => b.start === cue.start && b.text === cue.text,
-                      )
-                        ? "saved"
-                        : ""
-                    }
-                    disabled={!bookmarksReady}
-                    onClick={() => toggleBookmark(cue)}
-                  >
-                    <Star size={13} />
-                  </button>
-                  <button
-                    aria-label={"循环第 " + (index + 1) + " 句"}
-                    className={loop === index ? "saved" : ""}
+                    className="cue-text"
+                    lang={captionLanguage}
+                    title={"从 " + clock(cue.start) + " 开始播放"}
                     disabled={!connected}
-                    onClick={() => repeat(index)}
+                    onClick={() => seek(index, true)}
                   >
-                    <Repeat2 size={14} />
+                    <Highlight text={cue.text} query={query.trim()} />
                   </button>
+                  {bilingual && translationMap[index] && (
+                    <p className="translation" lang={translationLanguage}>
+                      <Highlight
+                        text={translationMap[index]}
+                        query={query.trim()}
+                      />
+                    </p>
+                  )}
+                  <div className="cue-actions">
+                    <button
+                      aria-label={bookmarkLabel}
+                      title={bookmarkLabel}
+                      aria-pressed={bookmarked}
+                      className={bookmarked ? "saved" : ""}
+                      disabled={!bookmarksReady}
+                      onClick={() => toggleBookmark(cue)}
+                    >
+                      <Star size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      aria-label={"循环第 " + (index + 1) + " 句"}
+                      title={(loop === index ? "停止循环第 " : "循环第 ") + (index + 1) + " 句"}
+                      aria-pressed={loop === index}
+                      className={loop === index ? "saved" : ""}
+                      disabled={!connected}
+                      onClick={() => repeat(index)}
+                    >
+                      <Repeat2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         {!busy && view === "captions" && !filtered.length && (
           <div className="empty">
-            <FileText size={32} />
-            <h3>{query ? "没有找到这句话" : "每一次理解，从一句字幕开始"}</h3>
+            <FileText size={32} aria-hidden="true" />
+            {query && <h3>没有找到这句话</h3>}
             <p>
               {query
                 ? "换个关键词试试，原文和译文都可以搜索。"
@@ -930,7 +1097,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 className="primary-button"
                 onClick={() => importInput.current?.click()}
               >
-                <Upload size={15} />
+                <Upload size={15} aria-hidden="true" />
                 导入字幕
               </button>
             )}
@@ -943,6 +1110,8 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 <div>
                   <button
                     className="note-time"
+                    title={"跳转到 " + clock(b.start)}
+                    aria-label={"跳转到 " + clock(b.start)}
                     disabled={!connected}
                     onClick={() => {
                       clearLoop();
@@ -954,11 +1123,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                   <button
                     className="icon-button"
                     aria-label={"删除笔记 " + (i + 1)}
-                    onClick={() =>
-                      mutateBookmark({ kind: "remove", start: b.start, text: b.text })
-                    }
+                    title={"删除笔记 " + (i + 1)}
+                    onClick={(event) => {
+                      const note = event.currentTarget.closest("article");
+                      const adjacent = note?.nextElementSibling ?? note?.previousElementSibling;
+                      const nextFocus = adjacent?.querySelector<HTMLTextAreaElement>("textarea") ?? list.current;
+                      nextFocus?.focus({ preventScroll: true });
+                      mutateBookmark({ kind: "remove", start: b.start, text: b.text });
+                    }}
                   >
-                    <X size={14} />
+                    <X size={14} aria-hidden="true" />
                   </button>
                 </div>
                 <p>{b.text}</p>
@@ -974,7 +1148,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             ))
           ) : (
             <div className="empty">
-              <Star size={32} />
+              <Star size={32} aria-hidden="true" />
               <h3>留住值得回看的句子</h3>
               <p>在字幕旁点击星标，添加你的思考。笔记会保存在这台设备上。</p>
             </div>
@@ -999,30 +1173,33 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             <button
               className="icon-button"
               aria-label="上一句"
+              title="上一句"
               disabled={!connected || !cues.length}
               onClick={() => seek(Math.max(0, active - 1))}
             >
-              <ArrowLeft size={17} />
+              <ArrowLeft size={17} aria-hidden="true" />
             </button>
             <button
               className="play-button"
               aria-label={playback.paused ? "播放" : "暂停"}
+              title={playback.paused ? "播放" : "暂停"}
               disabled={!connected}
               onClick={() => void control({ kind: "toggle" })}
             >
               {playback.paused ? (
-                <Play size={16} fill="currentColor" />
+                <Play size={16} fill="currentColor" aria-hidden="true" />
               ) : (
-                <Pause size={16} fill="currentColor" />
+                <Pause size={16} fill="currentColor" aria-hidden="true" />
               )}
             </button>
             <button
               className="icon-button"
               aria-label="下一句"
+              title="下一句"
               disabled={!connected || !cues.length}
               onClick={() => seek(Math.min(cues.length - 1, active + 1))}
             >
-              <ArrowRight size={17} />
+              <ArrowRight size={17} aria-hidden="true" />
             </button>
           </div>
           <span className="play-time">{clock(playback.time)} / {clock(playback.duration)}</span>
@@ -1030,6 +1207,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             <select
               className="speed"
               aria-label="播放速度"
+              title="播放速度"
               disabled={!connected}
               value={playback.rate}
               onChange={(e) =>
@@ -1044,22 +1222,22 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             </select>
             <button
               className={"follow " + (follow && !query && view === "captions" ? "on" : "")}
-              aria-label="自动跟随字幕"
-              aria-pressed={follow}
+              aria-label={followLabel === "自动跟随" ? "自动跟随字幕" : followLabel + "：自动跟随字幕已暂停"}
+              aria-pressed={follow && !query && view === "captions"}
               disabled={busy || Boolean(query) || view !== "captions"}
               title={view === "notes" ? "查看笔记时暂停跟随" : query ? "清除搜索后可恢复跟随" : follow ? "滚动字幕列表或点击这里锁定位置" : "点击恢复自动跟随，定位到当前字幕"}
               onClick={() => follow ? lockFollow() : setFollow(true)}
             >
-              <Focus size={14} />
-              {view === "notes" ? "笔记中" : query ? "搜索中" : follow ? "自动跟随" : "已锁定"}
+              <Focus size={14} aria-hidden="true" />
+              {followLabel}
             </button>
           </div>
         </div>
         {loop !== null && (
-          <button className="loop-banner" onClick={clearLoop}>
-            <Repeat2 size={12} />
+          <button className="loop-banner" title="停止循环播放" onClick={clearLoop}>
+            <Repeat2 size={12} aria-hidden="true" />
             单句循环中 · 点击结束
-            <X size={12} />
+            <X size={12} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -1088,7 +1266,8 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     </section>
   );
   return (
-    <div className={isExtension ? "extension-shell" + (embedded ? " embedded-shell" : "") : "web-shell"}>
+    <div lang="zh-CN" role={isExtension && !embedded ? "main" : undefined}
+      className={isExtension ? "extension-shell" + (embedded ? " embedded-shell" : "") : "web-shell"}>
       {!isExtension && (
         <>
           <header className="site-header">
@@ -1104,8 +1283,10 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             <span className="header-caption">让每一句，都有收获。</span>
             <div className="header-right">
               <span className="version">PREVIEW 0.1</span>
-              <button className="outline-button" onClick={() => setHelp(!help)}>
-                <Settings2 size={15} />
+              <button className="outline-button" aria-expanded={help}
+                aria-controls={help ? id + "-settings" : undefined}
+                onClick={event => toggleSettings(event.currentTarget)}>
+                <Settings2 size={15} aria-hidden="true" />
                 使用指南
               </button>
             </div>
@@ -1132,6 +1313,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                   <div className="video-stage">
                     <video
                       ref={video}
+                      aria-label="视频播放器"
                       src={videoUrl}
                       controls
                       playsInline
@@ -1177,7 +1359,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                         className="outline-button"
                         onClick={() => mediaInput.current?.click()}
                       >
-                        <Upload size={14} />
+                        <Upload size={14} aria-hidden="true" />
                         打开本地视频
                       </button>
                     </div>
@@ -1185,7 +1367,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 </div>
                 <div className="learning-tip">
                   <span className="tip-icon">
-                    <Sparkles size={20} />
+                    <Sparkles size={20} aria-hidden="true" />
                   </span>
                   <div>
                     <h3>从「看过」到「学会」</h3>
@@ -1197,19 +1379,19 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 </div>
                 <div className="feature-row">
                   <div>
-                    <Languages size={17} />
+                    <Languages size={17} aria-hidden="true" />
                     <span>
                       双语对照<small>让理解不止一种语言</small>
                     </span>
                   </div>
                   <div>
-                    <Headphones size={17} />
+                    <Headphones size={17} aria-hidden="true" />
                     <span>
                       单句循环<small>按自己的节奏学习</small>
                     </span>
                   </div>
                   <div>
-                    <BookOpen size={17} />
+                    <BookOpen size={17} aria-hidden="true" />
                     <span>
                       随手记下<small>让好想法有处可归</small>
                     </span>
@@ -1246,6 +1428,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 setCues([]);
                 setTranslation([]);
                 setTranslationId("");
+                setBilingual(false);
                 setQuery("");
                 setError("");
                 setToast("视频已打开，可以导入配套字幕");
@@ -1280,20 +1463,18 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               </button>
             </div>
             {embedded && (
-              <button className="icon-button" aria-label="关闭页面字幕栏" onClick={onClose}>
-                <X size={15} />
+              <button className="icon-button" aria-label="关闭页面字幕栏" title="关闭页面字幕栏" onClick={onClose}>
+                <X size={15} aria-hidden="true" />
               </button>
             )}
           </div>
           {panel}
         </>
       )}
-      {toast && (
-        <div role="status" className="toast">
-          <Check size={15} />
-          {toast}
-        </div>
-      )}
+      <div role="status" aria-atomic="true" className={toast ? "toast" : "sr-only"}>
+        {toast && <Check size={15} aria-hidden="true" />}
+        {toast}
+      </div>
     </div>
   );
 }
