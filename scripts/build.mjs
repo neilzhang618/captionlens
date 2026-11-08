@@ -18,7 +18,7 @@ await build({
   target: "chrome116",
   minify: true,
 });
-const cssFiles = (await readdir("dist/assets")).filter((name) => name.endsWith(".css"));
+const cssFiles = (await readdir("dist/assets")).filter((name) => name.endsWith(".css") && !name.startsWith("options-"));
 const embeddedCss = (await Promise.all(cssFiles.map((name) => readFile("dist/assets/" + name, "utf8")))).join("\n");
 await build({
   entryPoints: ["src/extension/embedded.tsx"],

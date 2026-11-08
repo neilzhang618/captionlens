@@ -1,6 +1,6 @@
 {
   "name": "captionlens",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && node scripts/build.mjs",
     "test": "vitest run",
     "test:e2e": "node scripts/e2e.mjs && node scripts/review-regressions.mjs",
+    "test:transcribe": "node scripts/transcribe-e2e.mjs && node scripts/transcribe-ui-review.mjs && node scripts/transcribe-selector-review.mjs",
     "package": "pnpm build && python3 scripts/package.py",
     "test:a11y": "pnpm build && node scripts/a11y.mjs"
   },

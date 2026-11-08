@@ -3,6 +3,34 @@ import { normalizeCues, parseCaptions } from "../lib/captions";
 import type { VideoSource, Track, Control, BookmarkOperation, BookmarkRecord } from "../types";
 import { isAutoVideoPage } from "../lib/sites";
 import { createBookmarkStore } from "../lib/bookmarks";
+import { pageAudio, type AudioRequest } from "./audio";
+import { emptySettings, normalizeSettings, testTranscribeService, serviceOrigin, settingsKey, transcriptionKey, type TranscribeSettings } from "../lib/transcribe";
+import { getTranscription } from "../lib/transcribe-db";
+let creatingOffscreen: Promise<void> | undefined;
+async function ensureTranscriber() {
+  if (creatingOffscreen) return creatingOffscreen;
+  creatingOffscreen = (async () => {
+    const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
+    if (!contexts.length) await chrome.offscreen.createDocument({
+      url: "offscreen.html", reasons: [chrome.offscreen.Reason.BLOBS],
+      justification: "Assemble video audio blobs and transcribe them across page reloads without interrupting uploads.",
+    });
+  })();
+  try { await creatingOffscreen; } finally { creatingOffscreen = undefined; }
+}
+let settingsRevision = 0;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes[settingsKey]) return;
+  const revision = ++settingsRevision;
+  void (async () => {
+    const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
+    // Concurrent queries can finish out of order. An obsolete event must not
+    // cancel a task that already uses the latest saved settings.
+    if (revision !== settingsRevision || !contexts.length) return;
+    const settings = normalizeSettings(changes[settingsKey].newValue ?? emptySettings);
+    await chrome.runtime.sendMessage({ target: "transcriber", type: "settingsChanged", settings });
+  })().catch(() => {});
+});
 const bookmarks = createBookmarkStore({
   get: async key => (await chrome.storage.local.get(key))[key] as BookmarkRecord | undefined,
   all: () => chrome.storage.local.get(null),
@@ -32,6 +60,11 @@ async function openEmbedded(tabId: number) {
   await chrome.action.setTitle({ tabId, title: "打开 CaptionLens" });
 }
 type Request =
+  | { type: "transcribeSettings" }
+  | { type: "openOptions" }
+  | { type: "testTranscribe"; settings: TranscribeSettings }
+  | { type: "transcribe"; source: VideoSource; retry?: boolean }
+  | { type: "audio"; source: VideoSource; request: AudioRequest }
   | { type: "bookmarks"; key: string; operation?: BookmarkOperation; operationId?: string }
   | { type: "autoActivate"; pageUrl: string }
   | { type: "openEmbedded" | "openSidePanel"; tabId?: number }
@@ -41,6 +74,18 @@ type Request =
 async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   const contentTabId = sender.url?.startsWith(chrome.runtime.getURL(""))
     ? undefined : sender.tab?.id;
+  if (request.type === "openOptions") return chrome.runtime.openOptionsPage();
+  if (request.type === "transcribeSettings") {
+    if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("转写配置仅供后台读取。");
+    return normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+  }
+  if (request.type === "testTranscribe") {
+    if (sender.url !== chrome.runtime.getURL("options.html")) throw new Error("请在扩展设置页测试服务。");
+    const settings = normalizeSettings(request.settings);
+    if (!settings.url || !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] }))
+      throw new Error("请先授予所填写转写服务的访问权限。");
+    return testTranscribeService(settings);
+  }
   if (request.type === "bookmarks")
     return bookmarks(request.key, request.operation, request.operationId);
   if (request.type === "autoActivate") {
@@ -91,6 +136,27 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   if (contentTabId !== undefined && source.tabId !== contentTabId)
     throw new Error("页面字幕栏只能连接当前标签页。");
   const target = { tabId: source.tabId, frameIds: [source.frameId] };
+  if (request.type === "transcribe") {
+    if (!source.mediaIdentity) throw new Error("无法确认视频媒体身份。请刷新视频页后重试；blob 或受保护媒体可导入字幕文件。");
+    const key = transcriptionKey(source);
+    const cached = await getTranscription(key);
+    if (cached?.status === "ready") return cached;
+    const settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+    if (!settings.url) return { key, status: "disabled", updatedAt: Date.now(), message: "未找到网页字幕。可配置转写服务，或导入字幕文件。" };
+    if (settings.url && !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] }))
+      throw new Error("转写服务访问权限已被撤销，请在扩展设置页重新保存。");
+    await ensureTranscriber();
+    const reply = await chrome.runtime.sendMessage({ target: "transcriber", source, settings, retry: request.retry });
+    if (!reply?.ok) throw new Error(reply?.error || "无法连接转写后台。");
+    return reply.data;
+  }
+  if (request.type === "audio") {
+    if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("音频读取仅供转写后台使用。");
+    const [result] = await chrome.scripting.executeScript({ target, world: "MAIN", func: pageAudio, args: [source, request.request] });
+    if (result?.result?.error) throw new Error(result.result.error);
+    if (!result?.result) throw new Error("音频读取失败，请保持视频页面打开后重试。");
+    return result.result;
+  }
   if (request.type === "track") {
     const [result] = await chrome.scripting.executeScript({
       target,
@@ -114,7 +180,7 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
     const [result] = await chrome.scripting.executeScript({
       target,
       func: controlVideo,
-      args: [source.index, request.command, source.pageUrl],
+      args: [source.index, request.command, source.pageUrl, source.mediaIdentity],
     });
     if (!result?.result) throw new Error("无法连接视频，请重新读取。");
     return result.result;
@@ -122,6 +188,7 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   throw new Error("不支持的操作。");
 }
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.target === "transcriber") return false;
   if (
     sender.id !== chrome.runtime.id ||
     (!sender.url?.startsWith(chrome.runtime.getURL("")) &&

@@ -17,6 +17,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Bilibili 字幕来源", () => {
+  it("捕获 BV/CID 身份，AV 路由等待匹配的 aid 元数据", async () => {
+    vi.stubGlobal("location", { ...location, href: "https://www.bilibili.com/video/av" + aid });
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => response() })));
+    expect((await inspectPage())[0].mediaIdentity).toBe("bilibili:" + bvid + ":" + cid);
+    vi.stubGlobal("location", { ...location, href: "https://www.bilibili.com/video/av999" });
+    vi.mocked(fetch).mockClear();
+    expect((await inspectPage())[0]).toMatchObject({ pending: true, mediaIdentity: undefined, tracks: [] });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("普通页面从实际媒体地址区分同 URL 的视频", async () => {
+    vi.stubGlobal("location", { href: "https://player.test/embed", hostname: "player.test" });
+    const video = { duration: 10, textTracks: [], currentSrc: "https://player.test/a.mp4" };
+    vi.stubGlobal("document", { title: "video", querySelectorAll: () => [video] });
+    expect((await inspectPage())[0].mediaIdentity).toBe("media:https://player.test/a.mp4");
+    video.currentSrc = "https://player.test/b.mp4";
+    expect((await inspectPage())[0].mediaIdentity).toBe("media:https://player.test/b.mp4");
+  });
   it("使用当前视频的原始标题，保留标题里的下划线，不带网页 SEO 后缀", async () => {
     document.title = "示例_标题_游戏热门视频_哔哩哔哩_bilibili";
     vi.stubGlobal("window", { __INITIAL_STATE__: { videoData: { aid, bvid, cid, title: "示例_标题" } } });

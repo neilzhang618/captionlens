@@ -542,13 +542,15 @@ try {
       await until(async () => await host.locator(".single-language").count() === 40);
     });
     await caption.click();
-    await until(async () => !(await bili.locator("video").evaluate(v => v.paused)));
+    // paused becomes false before play() settles; wait for playback to advance
+    // before deliberately pausing this successfully started fixture.
+    await until(async () => await bili.locator("video").evaluate(v => !v.paused && v.currentTime > 0.1 && v.currentTime < 1));
     await bili.locator("video").evaluate(v => v.pause());
     await host.getByLabel("播放速度").selectOption("1.5");
     await until(async () => await bili.locator("video").evaluate(v => v.playbackRate) === 1.5);
     await host.getByRole("button", { name: "打开侧栏", exact: true }).click();
     await until(async () => (await worker.evaluate(id => chrome.storage.session.get("captionWindow:" + id).then(saved => saved["captionWindow:" + id]), windowId)).tabId !== tabId);
-    assert.equal(await host.getByRole("alert").count(), 0);
+    assert.equal(await host.getByRole("alert").count(), 0, await host.getByRole("alert").allTextContents());
     await bili.screenshot({path: resolve(output, "embedded.png"), fullPage: true});
     // Replacing a site's sidebar must reattach one widget without losing state.
     await bili.locator("#danmukuBox").evaluate(el => { const replacement = el.cloneNode(false); el.replaceWith(replacement); });

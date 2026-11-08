@@ -7,7 +7,7 @@ export default defineConfig({
   server: { strictPort: true },
   build: {
     rollupOptions: {
-      input: { index: "index.html", sidepanel: "sidepanel.html" },
+      input: { index: "index.html", sidepanel: "sidepanel.html", options: "options.html", offscreen: "offscreen.html" },
     },
   },
 });

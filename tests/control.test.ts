@@ -22,6 +22,16 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("循环所有权与媒体身份", () => {
+  it("同页更换直接媒体时旧字幕轮询与跳转失效，旧循环仍能清理", async () => {
+    video.currentSrc = "https://example.com/first.mp4";
+    const identity = "media:" + video.currentSrc;
+    await expect(controlVideo(0, { kind: "state" }, first, identity)).resolves.toMatchObject({ time: 0 });
+    video.currentSrc = "https://example.com/second.mp4";
+    await expect(controlVideo(0, { kind: "state" }, first, identity)).rejects.toThrow("媒体已变化");
+    await expect(controlVideo(0, { kind: "seek", value: 30 }, first, identity)).rejects.toThrow("媒体已变化");
+    expect(video.currentTime).toBe(0);
+    await expect(controlVideo(0, { kind: "loop", owner: "old" }, first, identity)).resolves.toBeDefined();
+  });
   it("SPA 复用 video 后旧循环失效，旧清理不会删除新循环", async () => {
     await controlVideo(0, { kind: "loop", value: 10, end: 15, owner: "A" }, first);
     location.href = next;
@@ -67,6 +77,30 @@ describe("循环所有权与媒体身份", () => {
   it("浏览器拒绝播放时将错误返回界面", async () => {
     video.play.mockRejectedValueOnce(new Error("Playback denied"));
     await expect(controlVideo(0, { kind: "seek", value: 10, play: true }, first)).rejects.toThrow("Playback denied");
+  });
+  it.each(["seek", "toggle"] as const)("%s 播放启动中被暂停时返回当前状态，不报告连接失败", async kind => {
+    let rejectPlay!: (reason: unknown) => void;
+    video.play.mockImplementationOnce(() => {
+      video.paused = false;
+      return new Promise<void>((_resolve, reject) => { rejectPlay = reject; });
+    });
+    const pending = controlVideo(0, { kind, value: 10, play: true }, first);
+    expect(video.paused).toBe(false);
+    video.paused = true;
+    rejectPlay(new DOMException("The play() request was interrupted by a call to pause().", "AbortError"));
+    await expect(pending).resolves.toMatchObject({ paused: true, time: kind === "seek" ? 10 : 0 });
+  });
+  it.each(["seek", "toggle"] as const)("%s 不吞掉播放器仍在播放时的 AbortError", async kind => {
+    const error = new DOMException("Playback aborted", "AbortError");
+    video.play.mockImplementationOnce(async () => { video.paused = false; throw error; });
+    await expect(controlVideo(0, { kind, value: 10, play: true }, first)).rejects.toBe(error);
+  });
+  it.each(["NotAllowedError", "NotSupportedError", "EncodingError"])("暂停状态下的 %s 仍报告真实失败", async name => {
+    const error = new DOMException("Playback failed", name);
+    for (const kind of ["seek", "toggle"] as const) {
+      video.play.mockRejectedValueOnce(error);
+      await expect(controlVideo(0, { kind, value: 10, play: true }, first)).rejects.toBe(error);
+    }
   });
   it("章节和元数据不当作对白，过滤后保留原始索引", async () => {
     video.textTracks = [

@@ -877,9 +877,10 @@ h1 > span {
 .empty p {
   font-size: 11px;
   line-height: 1.9;
-  max-width: 260px;
+  max-width: 100%;
   color: #b2a3bd;
 }
+.file-formats { white-space: nowrap; }
 .primary-button {
   display: flex;
   gap: 6px;

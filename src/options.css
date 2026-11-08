@@ -1,0 +1,30 @@
+:root { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #2f2938; background: #f7f5f8; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+.options-page { max-width: 700px; margin: 54px auto; padding: 0 24px; }
+header { display: flex; align-items: center; gap: 12px; font-size: 21px; font-weight: 650; margin-bottom: 30px; }
+.brand-icon { display: grid; place-items: center; color: #70547f; background: #ebe4f0; border-radius: 12px; width: 46px; height: 46px; }
+section { background: white; border: 1px solid #e6e0e9; border-radius: 18px; padding: 34px; box-shadow: 0 6px 25px #31253905; }
+.eyebrow { color: #70547f; font-size: 13px; font-weight: 600; margin: 0 0 12px; }
+h1 { font-size: 24px; line-height: 1.5; margin: 0 0 12px; letter-spacing: -.5px; }
+.intro { font-size: 14px; color: #5e5667; line-height: 1.9; margin: 0 0 28px; }
+fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+label { display: block; font-size: 14px; font-weight: 600; margin-bottom: 10px; }
+.optional { font-weight: 400; color: #6b6174; margin-left: 6px; font-size: 12px; }
+input { font: inherit; font-size: 14px; width: 100%; padding: 13px 14px; border: 1px solid #bfb6c7; border-radius: 8px; color: #302939; background: #fff; }
+input::placeholder { color: #716779; }
+.hint { font-size: 12px; line-height: 1.8; margin: 9px 0 25px; color: #6b6174; }
+.options-actions { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; margin-top: 30px; }
+button { font: inherit; font-size: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; border: 1px solid #70547f; border-radius: 8px; background: #70547f; color: white; padding: 11px 18px; cursor: pointer; }
+button.secondary { background: #fff; color: #60456f; border-color: #c9becf; }
+button:disabled, fieldset:disabled button { cursor: wait; opacity: .65; }
+:focus-visible { outline: 3px solid #9a77ae; outline-offset: 3px; }
+.success, .options-error { font-size: 14px; line-height: 1.8; margin: 20px 0 0; overflow-wrap: anywhere; }
+.success:empty { display: none; }
+.success { color: #256243; }
+.options-error { color: #a52e42; }
+footer { color: #6b6174; font-size: 12px; line-height: 1.8; text-align: center; margin: 20px 10px; }
+.spin { margin-top: 16px; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (max-width: 480px) { .options-page { margin: 24px auto; padding: 0 16px; } section { padding: 24px 20px; } h1 { font-size: 21px; } .options-actions button { flex: 1; } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

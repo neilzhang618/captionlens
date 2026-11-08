@@ -9,6 +9,7 @@ export async function inspectPage() {
   if (!videos.length) return [];
   const tracks: Track[] = [];
   let pending = false;
+  let platformIdentity: string | undefined;
   const host = location.hostname;
   if (
     host === "www.youtube.com" ||
@@ -34,9 +35,11 @@ export async function inspectPage() {
       player?.getPlayerResponse?.() ??
       (window as unknown as { ytInitialPlayerResponse?: PlayerData })
         .ytInitialPlayerResponse;
-    const videoId = new URL(pageUrl).searchParams.get("v");
+    const page = new URL(pageUrl);
+    const videoId = page.searchParams.get("v") ?? page.pathname.match(/^\/(?:shorts|embed)\/([^/]+)/)?.[1];
     const nativeAvailable = videos.some(video => Array.from(video.textTracks).some(t => t.kind === "captions" || t.kind === "subtitles"));
     pending = (!data && !nativeAvailable) || (!!videoId && !!data?.videoDetails?.videoId && videoId !== data.videoDetails.videoId);
+    if (videoId && !pending) platformIdentity = "youtube:" + videoId;
     for (const [i, t] of (
       pending ? [] : data?.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? []
     ).entries()) {
@@ -75,14 +78,17 @@ export async function inspectPage() {
       data?.videoData?.pages?.find((p) => p.page === part)?.cid ??
       (part === 1 ? data?.videoData?.cid ?? data?.cid : undefined);
     const aid = data?.videoData?.aid ?? data?.aid;
-    pending = !cid || !bvid || (!!urlBvid && urlBvid !== bvid);
+    const urlAid = page.pathname.match(/\/video\/av(\d+)/i)?.[1];
+    const matchesPage = (!urlBvid || urlBvid === bvid) && (!urlAid || urlAid === String(aid));
+    pending = !cid || !bvid || !matchesPage;
+    if (!pending) platformIdentity = "bilibili:" + bvid + ":" + cid;
     // The browser tab title includes Bilibili's category/SEO suffix. Read the
     // actual video title, but never reuse metadata from the previous SPA route.
-    if (!urlBvid || urlBvid === bvid) {
+    if (matchesPage) {
       title = data?.videoData?.title?.trim() ||
         document.querySelector<HTMLHeadingElement>("h1.video-title")?.textContent?.trim() || title;
     }
-    if (cid && bvid && (!urlBvid || urlBvid === bvid)) {
+    if (cid && bvid && matchesPage) {
       pending = true;
       try {
         // The legacy /x/player/v2 endpoint can return unrelated subtitle tracks
@@ -138,6 +144,8 @@ export async function inspectPage() {
     title,
     pending,
     duration: Number.isFinite(video.duration) ? video.duration : 0,
+    mediaIdentity: index === 0 && platformIdentity ? platformIdentity :
+      /^https?:\/\//.test(video.currentSrc || video.src || "") ? "media:" + (video.currentSrc || video.src) : undefined,
     tracks: [
       ...Array.from(video.textTracks).map((t, i) => ({ track: t, index: i }))
         .filter(({ track }) => track.kind === "subtitles" || track.kind === "captions")
@@ -222,6 +230,7 @@ export async function controlVideo(
   index: number,
   command: Control,
   pageUrl: string,
+  mediaIdentity?: string,
 ) {
   const video = document.querySelectorAll<HTMLVideoElement>("video")[index];
   if (!video) throw new Error("视频已移除，请重新读取。");
@@ -247,18 +256,28 @@ export async function controlVideo(
   let previous = loops.get(video);
   if (previous && invalid(previous)) { remove(previous); previous = undefined; }
   const cancel = command.kind === "loop" && command.value === undefined && command.end === undefined;
+  if (!cancel && mediaIdentity?.startsWith("media:") && mediaIdentity !== "media:" + (video.currentSrc || video.src))
+    throw new Error("视频媒体已变化，请重新读取字幕。");
   // Old panels may release only their own loop after SPA navigation.
   if (location.href !== pageUrl && !cancel)
     throw new Error("视频页面已变化，请重新读取。");
+  const play = async () => {
+    try { await video.play(); }
+    catch (error) {
+      // A user may pause before play() finishes starting. That cancellation
+      // leaves a valid player connection; permission/decoding failures do not.
+      if (!video.paused || !(error instanceof DOMException) || error.name !== "AbortError") throw error;
+    }
+  };
   if (previous && previous.owner === command.owner) previous.touched = Date.now();
   if (command.kind === "seek" && Number.isFinite(command.value)) {
     // An explicit seek takes precedence over playback automation in any panel.
     if (previous) remove(previous);
     video.currentTime = Math.max(0, command.value!);
-    if (command.play) await video.play();
+    if (command.play) await play();
   }
   if (command.kind === "toggle") {
-    if (video.paused) await video.play();
+    if (video.paused) await play();
     else video.pause();
   }
   if (command.kind === "rate" && command.value! >= 0.25 && command.value! <= 3)

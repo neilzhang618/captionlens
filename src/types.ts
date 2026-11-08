@@ -17,6 +17,7 @@ export type VideoSource = {
   duration: number;
   tracks: Track[];
   pending?: boolean;
+  mediaIdentity?: string;
 };
 export type Playback = {
   time: number;

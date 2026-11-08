@@ -63,7 +63,50 @@ describe("default subtitle languages", () => {
     expect(await result.translation).toEqual({ cues: [], error: "slow failure" });
     expect(result.cues[0].text).toBe("中文");
   }, 1000);
-  it("reports main track failures rather than silently displaying the secondary", async () => {
+  it("reports the first failure only after all tracks are unreadable", async () => {
     await expect(readPreferredTracks([track("zh"), track("en")], async t => { throw new Error(t.id + " unavailable"); })).rejects.toThrow("zh unavailable");
+  });
+  it("uses readable English when the preferred Chinese track fails without fetching English twice", async () => {
+    const calls: string[] = [];
+    const english = [{ start: 0, end: 2, text: "Readable English" }];
+    const result = await readPreferredTracks([track("en"), track("zh"), track("ja")], async t => {
+      calls.push(t.id);
+      if (t.id === "zh") throw new Error("Chinese unavailable");
+      return english;
+    });
+    expect(result).toMatchObject({ cues: english, trackId: "en", translationId: "" });
+    expect(await result.translation).toEqual({ cues: [], error: "" });
+    expect(calls).toEqual(["zh", "en"]);
+  });
+  it("tries remaining tracks after both defaults fail and ignores empty tracks", async () => {
+    const calls: string[] = [];
+    const japanese = [{ start: 0, end: 2, text: "日本語" }];
+    const result = await readPreferredTracks([track("zh"), track("en"), track("fr"), track("ja")], async t => {
+      calls.push(t.id);
+      if (["zh", "en"].includes(t.id)) throw new Error(t.id + " unavailable");
+      return t.id === "fr" ? [] : japanese;
+    });
+    expect(result).toMatchObject({ cues: japanese, trackId: "ja", translationId: "en" });
+    expect(await result.translation).toEqual({ cues: [], error: "en unavailable" });
+    expect(calls).toEqual(["zh", "en", "fr", "ja"]);
+  });
+  it("preserves Chinese preference when another Chinese track is readable", async () => {
+    const calls: string[] = [];
+    const result = await readPreferredTracks([track("en"), track("zh-broken", "zh"), track("zh-readable", "zh-CN")], async t => {
+      calls.push(t.id);
+      if (t.id === "zh-broken") throw new Error("unavailable");
+      return [{ start: 0, end: 2, text: t.id }];
+    });
+    expect(result.trackId).toBe("zh-readable");
+    expect(result.translationId).toBe("en");
+    expect((await result.translation).cues[0].text).toBe("en");
+    expect(calls).toEqual(["zh-broken", "en", "zh-readable"]);
+  });
+  it("handles synchronous failure before promoting the readable secondary", async () => {
+    const result = await readPreferredTracks([track("zh"), track("en")], t => {
+      if (t.id === "zh") throw new Error("sync failure");
+      return Promise.resolve([{ start: 0, end: 2, text: "English" }]);
+    });
+    expect(result.trackId).toBe("en");
   });
 });

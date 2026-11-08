@@ -52,6 +52,7 @@ import { useBookmarks } from "./lib/useBookmarks";
 import { randomId } from "./lib/id";
 import { scrollTranscript } from "./lib/scroll";
 import { readPreferredTracks } from "./lib/tracks";
+import { settingsKey, type Transcription } from "./lib/transcribe";
 const initialPlayback: Playback = {
   time: 0,
   duration: isExtension ? 0 : 84,
@@ -94,6 +95,8 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const [sources, setSources] = useState<VideoSource[]>([]);
   const [trackId, setTrackId] = useState("");
   const [translationId, setTranslationId] = useState("");
+  const preserveCaptionsOnSettingsChange = useRef(false);
+  preserveCaptionsOnSettingsChange.current = cues.length > 0 || translationId === "imported";
   const [translationLoading, setTranslationLoading] = useState(false);
   const pendingTranslation = useRef<object | null>(null);
   const [playback, setPlayback] = useState(initialPlayback);
@@ -109,6 +112,8 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const [follow, setFollow] = useState(true);
   const [loop, setLoop] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [transcribing, setTranscribing] = useState("");
+  const [canRetryTranscription, setCanRetryTranscription] = useState(false);
   const [connected, setConnected] = useState(!isExtension);
   const [error, setError] = useState("");
   const { bookmarks, ready: bookmarksReady, mutate: mutateBookmark } = useBookmarks(docKey, setError);
@@ -125,6 +130,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const translationInput = useRef<HTMLInputElement>(null);
   const mediaInput = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
+  const pendingCapture = useRef<number | null>(null);
   const targetTab = useRef<number | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
   const positionedCues = useRef<Cue[] | null>(null);
@@ -353,7 +359,9 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     let live = true,
       pending = false;
     const poll = async () => {
-      if (pending) return;
+      // Refresh can still be resolving replacement media at the same page URL.
+      // An old-source failure must not invalidate that newer capture.
+      if (pending || pendingCapture.current !== null) return;
       pending = true;
       const requestId = controlGeneration.current;
       try {
@@ -394,6 +402,31 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       );
     };
   }, [source, connected, owner, cancelDefaultTranslation]);
+  const readSourceCaptions = useCallback(async (next: VideoSource, token: number, retry = false) => {
+    setTranscribing("");
+    setCanRetryTranscription(false);
+    let trackError = "";
+    if (next.tracks.length) {
+      try { return await readPreferredTracks(next.tracks, track => send<Cue[]>({ type: "track", source: next, track })); }
+      catch (error) { trackError = errorMessage(error); }
+    }
+    if (token !== generation.current) return null;
+    let result = await send<Transcription>({ type: "transcribe", source: next, retry });
+    while (token === generation.current && result.status === "running") {
+      setTranscribing(result.message);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      if (token !== generation.current) return null;
+      result = await send<Transcription>({ type: "transcribe", source: next });
+    }
+    if (token !== generation.current) return null;
+    setTranscribing("");
+    if (result.status === "ready" && result.cues?.length) {
+      setToast("已使用转写字幕 · 已缓存");
+      return { cues: result.cues, trackId: "transcribed", translationId: "", translation: Promise.resolve({ cues: [] as Cue[], error: "" }) };
+    }
+    setCanRetryTranscription(result.status === "error");
+    throw new Error(result.status === "disabled" && trackError ? trackError + " 可配置转写服务自动生成字幕。" : result.message);
+  }, []);
   const loadSource = useCallback(async (next: VideoSource, token: number) => {
     cancelDefaultTranslation();
     setSource(next);
@@ -407,17 +440,9 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     setBilingual(false);
     setQuery("");
     setLoop(null);
-    if (next.tracks.length) {
-      const data = await readPreferredTracks(next.tracks, track =>
-        send<Cue[]>({ type: "track", source: next, track }));
-      if (token === generation.current) {
-        applyDefaultTracks(data);
-      }
-    } else
-      setError(
-        "已找到视频，但没有可读取的字幕。请先打开视频字幕再刷新，也可以导入 SRT / VTT 文件。",
-      );
-  }, [applyDefaultTracks, cancelDefaultTranslation]);
+    const data = await readSourceCaptions(next, token);
+    if (token === generation.current && data) applyDefaultTracks(data);
+  }, [applyDefaultTracks, cancelDefaultTranslation, readSourceCaptions]);
   const capture = useCallback(
     async (tabId?: number, previous?: VideoSource) => {
       if (!embedded) {
@@ -425,9 +450,12 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         targetTab.current = tabId;
       }
       const token = ++generation.current;
+      pendingCapture.current = token;
       cancelDefaultTranslation();
       controlGeneration.current++;
       setBusy(true);
+      setTranscribing("");
+      setCanRetryTranscription(false);
       setError("");
       // A manual refresh keeps the current header, controls and transcript in
       // place until the replacement has been read successfully.
@@ -459,6 +487,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
           found = await send<VideoSource[]>({ type: "capture", tabId });
         }
         if (token !== generation.current) return;
+        if (pendingCapture.current === token) pendingCapture.current = null;
         if (found[0]?.pending)
           throw new Error("播放器仍在加载当前视频，请稍后重新读取字幕。");
         inspected = true;
@@ -477,18 +506,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         }
         const next = found.find(s => previous && s.frameId === previous.frameId && s.index === previous.index) ?? found[0];
         const sameVideo = previous && next.tabId === previous.tabId && next.frameId === previous.frameId &&
-          next.index === previous.index && next.pageUrl === previous.pageUrl;
+          next.index === previous.index && next.pageUrl === previous.pageUrl && next.mediaIdentity === previous.mediaIdentity;
         if (sameVideo) {
-          const data = await readPreferredTracks(next.tracks, track =>
-            send<Cue[]>({ type: "track", source: next, track }));
+          const data = await readSourceCaptions(next, token);
           if (token !== generation.current) return;
           setSources(found);
           setSource(next);
           setConnected(true);
           setDocKey(documentKey(next));
-          applyDefaultTracks(data);
+          if (data) applyDefaultTracks(data);
           setQuery("");
-          if (!next.tracks.length) setError("已找到视频，但没有可读取的字幕。请先打开视频字幕再刷新，也可以导入 SRT / VTT 文件。");
         } else {
           setSources(found);
           await loadSource(next, token);
@@ -499,10 +526,11 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
           setError(errorMessage(e));
         }
       } finally {
-        if (token === generation.current) setBusy(false);
+        if (pendingCapture.current === token) pendingCapture.current = null;
+        if (token === generation.current) { setBusy(false); setTranscribing(""); }
       }
     },
-    [loadSource, embedded, applyDefaultTracks, cancelDefaultTranslation],
+    [loadSource, embedded, applyDefaultTracks, cancelDefaultTranslation, readSourceCaptions],
   );
   useEffect(() => {
     if (!isExtension) return;
@@ -527,6 +555,10 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       changes: Record<string, chrome.storage.StorageChange>,
       area: string,
     ) => {
+      // Editing a service must not replace an imported / already readable
+      // transcript in another tab. Empty or failed panels can reconnect.
+      if (area === "local" && changes[settingsKey] && !preserveCaptionsOnSettingsChange.current)
+        void capture(explicit ?? targetTab.current);
       if (!embedded && area === "session" && bindingKey && changes[bindingKey]?.newValue?.tabId) {
         bindingVersion++;
         void capture(changes[bindingKey].newValue.tabId);
@@ -561,6 +593,20 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       }
     };
   }, [capture, embedded]);
+  async function retryTranscription() {
+    if (!source) return;
+    const token = ++generation.current;
+    setBusy(true); setError("");
+    try {
+      const data = await readSourceCaptions(source, token, true);
+      if (token === generation.current && data) applyDefaultTracks(data);
+    } catch (e) { if (token === generation.current) setError(errorMessage(e)); }
+    finally { if (token === generation.current) { setBusy(false); setTranscribing(""); } }
+  }
+  function openTranscribeSettings() {
+    if (isExtension) void send({ type: "openOptions" }).catch(e => setError(errorMessage(e)));
+    else window.open("./options.html", "_blank", "noopener");
+  }
   async function selectTrack(track: Track, secondary = false) {
     if (!source) return;
     if (secondary) cancelDefaultTranslation();
@@ -613,6 +659,8 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         }
       }
       setError("");
+      setCanRetryTranscription(false);
+      setTranscribing("");
       setToast(
         (secondary ? "译文" : "字幕") + "已导入 · " + data.length + " 句",
       );
@@ -741,6 +789,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             <span>{fontSize}</span>
           </label>
           <div className="toolbar settings-actions">
+            <button className="pill" onClick={openTranscribeSettings}><Settings2 size={14} aria-hidden="true" />转写服务设置</button>
             <button className="pill" onClick={() => importInput.current?.click()}>
               <Upload size={13} aria-hidden="true" />
               导入
@@ -910,10 +959,12 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 clearLoop();
                 const token = ++generation.current;
                 setBusy(true);
+                setError("");
+                setTranscribing("");
                 void loadSource(s, token)
-                  .catch((e) => setError(errorMessage(e)))
+                  .catch((e) => { if (token === generation.current) setError(errorMessage(e)); })
                   .finally(() => {
-                    if (token === generation.current) setBusy(false);
+                    if (token === generation.current) { setBusy(false); setTranscribing(""); }
                   });
               }
             }}
@@ -951,6 +1002,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 {trackId === "imported" && (
                   <option value="imported">已导入字幕</option>
                 )}
+                {trackId === "transcribed" && <option value="transcribed">转写字幕（已缓存）</option>}
                 {source.tracks.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.label}
@@ -986,12 +1038,14 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         )}
       </div>
       <div role="status" aria-atomic="true" className="sr-only">
-        {busy ? "正在读取字幕…" : query.trim() ? "找到 " + filtered.length + " 条匹配字幕" : ""}
+        {busy ? transcribing || "正在读取字幕…" : query.trim() ? "找到 " + filtered.length + " 条匹配字幕" : ""}
       </div>
       <p id={id + "-list-help"} className="sr-only">使用方向键或翻页键滚动，按 Tab 访问字幕和操作按钮。键盘浏览时暂停自动跟随。</p>
       {error && (
         <div className="error" role="alert">
-          <span>{error}</span>
+          <span>{error}
+            {canRetryTranscription && !busy && <button className="text-button" onClick={() => void retryTranscription()}>重试转写</button>}
+          </span>
           <button aria-label="关闭提示" title="关闭提示" onClick={() => {
             setError("");
             refreshButton.current?.focus({ preventScroll: true });
@@ -1015,7 +1069,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         {busy && !cues.length && (
           <div className="loading" aria-hidden="true">
             <LoaderCircle className="spinning" size={22} aria-hidden="true" />
-            正在读取字幕…
+            {transcribing || "正在读取字幕…"}
           </div>
         )}
         {view === "captions" &&
@@ -1090,7 +1144,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             <p>
               {query
                 ? "换个关键词试试，原文和译文都可以搜索。"
-                : "读取网页字幕，或导入 SRT / VTT 字幕文件。"}
+                : <>读取网页字幕，或导入 <span className="file-formats">SRT / VTT</span> 字幕文件。</>}
             </p>
             {!query && (
               <button
@@ -1101,6 +1155,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
                 导入字幕
               </button>
             )}
+            {!query && isExtension && <button className="text-button" onClick={openTranscribeSettings}>配置转写服务</button>}
           </div>
         )}
         {view === "notes" &&
