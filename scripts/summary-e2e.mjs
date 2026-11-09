@@ -30,10 +30,10 @@ const server = createServer(async (req, res) => {
   if (body.messages[0]?.content === "Reply with exactly OK.") return json({ choices: [{ message: { content: "OK" } }] });
   requests.push(body);
   const subtitles = JSON.parse(body.messages[1].content).subtitles;
-  const content = mode === "invalid" ? "not a summary" : JSON.stringify({ overview: "这是一份基于字幕的中文概览。", points: [
-    { cueIndex: 0, title: "开场观点", detail: "理解视频的主要内容。" },
-    { cueIndex: Math.min(1, subtitles.length - 1), title: "关键方法", detail: "从对应字幕开始回看细节。" },
-  ] });
+  const first = subtitles[0], second = subtitles[Math.min(1, subtitles.length - 1)];
+  const content = mode === "invalid" ? "{}" : "# 视频总结\n\n这是一份基于字幕的中文概览。\n\n## 开场与方法\n\n" +
+    "开场观点 " + first.timestamp + "(" + first.link + ") 与后面的关键方法 " + second.timestamp + "(" + second.link + ") 相互呼应。\n\n" +
+    "## 小结\n\n- **理解**视频的主要内容。\n- 从对应片段回看细节。";
   const finish = () => json({ choices: [{ message: { content } }] });
   if (mode === "hold") held = finish;
   else finish();
@@ -126,14 +126,18 @@ try {
     await first.host.locator(".cue").first().waitFor();
     assert.equal(requests.length, 0);
     await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
-    await first.host.locator(".summary-point").nth(1).waitFor();
+    await first.host.locator(".summary-time-link").nth(1).waitFor();
+    assert.equal(await first.host.locator(".summary-markdown h2").count(), 2);
+    assert.equal(await first.host.locator(".summary-markdown p").filter({ hasText: "相互呼应" }).locator("a").count(), 2);
+    assert.equal(await first.host.locator(".summary-point").count(), 0);
+    assert(await first.host.getByRole("button", { name: "复制 Markdown", exact: true }).isVisible());
     assert.equal(requests.length, 1);
     await first.host.getByRole("button", { name: "重新生成", exact: true }).evaluate(button => button.click());
     assert.equal(await first.host.getByRole("button", { name: "停止生成", exact: true }).count(), 0);
     assert.equal(requests[0].model, "fixture-text");
     assert(!JSON.stringify(requests[0]).includes("fixture-key"));
     assert.equal(JSON.parse(requests[0].messages[1].content).subtitles[1].timestamp, "[00:12]");
-    await first.host.locator(".summary-point").nth(1).focus();
+    await first.host.locator(".summary-time-link").nth(1).focus();
     await first.page.keyboard.press("Enter");
     await until(() => first.page.locator("video").evaluate(v => !v.paused && v.currentTime >= 12.5 && v.currentTime < 16));
     await first.page.locator("video").evaluate(v => v.pause());
@@ -144,16 +148,16 @@ try {
   await test("tab revisits, a second panel, and background recreation reuse cached summaries", async () => {
     await first.host.getByRole("button", { name: "笔记", exact: true }).click();
     await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
-    await first.host.locator(".summary-point").first().waitFor();
+    await first.host.locator(".summary-time-link").first().waitFor();
     const other = await video();
     await other.host.getByRole("button", { name: "AI总结", exact: true }).click();
-    await other.host.locator(".summary-point").first().waitFor();
+    await other.host.locator(".summary-time-link").first().waitFor();
     assert.equal(requests.length, 1);
     await other.page.close();
     await first.host.getByRole("button", { name: "笔记", exact: true }).click();
     await worker.evaluate(() => chrome.offscreen.closeDocument());
     await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
-    await first.host.locator(".summary-point").first().waitFor();
+    await first.host.locator(".summary-time-link").first().waitFor();
     assert.equal(requests.length, 1);
   });
   await test("changing model stops a running request and regeneration uses the new model", async () => {
@@ -174,9 +178,9 @@ try {
     await first.host.getByLabel("导入字幕文件", { exact: true }).setInputFiles({ name: "new.srt", mimeType: "text/plain",
       buffer: Buffer.from("1\n00:00:23,750 --> 00:00:28,000\nChanged transcript\n") });
     await until(() => requests.length === 4);
-    await first.host.locator(".summary-point").first().waitFor();
-    assert.match(await first.host.locator(".summary-point").first().getAttribute("title"), /00:23/);
-    await first.host.locator(".summary-point").first().click();
+    await first.host.locator(".summary-time-link").first().waitFor();
+    assert.match(await first.host.locator(".summary-time-link").first().getAttribute("title"), /00:23/);
+    await first.host.locator(".summary-time-link").first().click();
     try { await until(() => first.page.locator("video").evaluate(v => !v.paused && v.currentTime >= 23.75 && v.currentTime < 27)); }
     catch (error) {
       console.log("Imported subtitle playback state", await first.page.locator("video").evaluate(v => ({ time: v.currentTime, paused: v.paused, ready: v.readyState, duration: v.duration })));
@@ -191,7 +195,7 @@ try {
     await panel.goto("chrome-extension://" + id + "/sidepanel.html?tabId=" + first.tabId);
     await panel.locator(".cue").first().waitFor();
     await panel.getByRole("button", { name: "AI总结", exact: true }).click();
-    await panel.locator(".summary-point").first().waitFor();
+    await panel.locator(".summary-time-link").first().waitFor();
     assert(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const audit = await new AxeBuilder({ page: panel }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
     assert.deepEqual(audit.violations.map(v => v.id), []);

@@ -13,6 +13,7 @@ import {
   Headphones,
   Languages,
   LoaderCircle,
+  Moon,
   Pause,
   Play,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
   Settings2,
   Sparkles,
   Star,
+  Sun,
   Upload,
   X,
 } from "lucide-react";
@@ -49,6 +51,7 @@ import {
 import { demoCues, demoTranslation } from "./demo";
 import { documentKey } from "./lib/bookmarks";
 import { useBookmarks } from "./lib/useBookmarks";
+import { useReadingTheme, type ReadingTheme } from "./lib/useReadingTheme";
 import { randomId } from "./lib/id";
 import { scrollTranscript } from "./lib/scroll";
 import { readPreferredTracks } from "./lib/tracks";
@@ -77,7 +80,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
     </>
   );
 }
-export default function App({ embedded = false, onClose }: { embedded?: boolean; onClose?: () => void } = {}) {
+export default function App({ embedded = false, onClose, initialTheme = "light" }: { embedded?: boolean; onClose?: () => void; initialTheme?: ReadingTheme } = {}) {
   const id = useId();
   const settingsOpener = useRef<HTMLButtonElement | null>(null);
   const settingsBox = useRef<HTMLDivElement>(null);
@@ -117,6 +120,19 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const [canRetryTranscription, setCanRetryTranscription] = useState(false);
   const [connected, setConnected] = useState(!isExtension);
   const [error, setError] = useState("");
+  const { theme, toggleTheme } = useReadingTheme(setError, initialTheme);
+  useLayoutEffect(() => {
+    // Theme the whole extension document, including its canvas and scrollbars.
+    // Embedded panels must leave the video site's document untouched.
+    if (embedded) return;
+    const root = document.documentElement;
+    const previous = root.getAttribute("data-captionlens-theme");
+    root.setAttribute("data-captionlens-theme", theme);
+    return () => {
+      if (previous === null) root.removeAttribute("data-captionlens-theme");
+      else root.setAttribute("data-captionlens-theme", previous);
+    };
+  }, [embedded, theme]);
   const { bookmarks, ready: bookmarksReady, mutate: mutateBookmark } = useBookmarks(docKey, setError);
   const [owner] = useState(randomId);
   const controlGeneration = useRef(0);
@@ -893,6 +909,15 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         </button>
         <div className="panel-tabs-actions">
           <button
+            className="icon-button theme-toggle"
+            aria-label="暗色模式"
+            aria-pressed={theme === "dark"}
+            title={theme === "dark" ? "切换到亮色模式" : "切换到暗色模式"}
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+          </button>
+          <button
             className="icon-button"
             aria-label="字幕与译文设置"
             ref={tracksButton}
@@ -1233,8 +1258,11 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               <p>在字幕旁点击星标，添加你的思考。笔记会保存在这台设备上。</p>
             </div>
           ))}
-        <SummaryPanel document={docKey} title={title} cues={cues} visible={view === "summary"}
-          connected={connected} busy={busy} trustedActionsOnly={embedded} onSeek={index => seek(index, true)} onSettings={openTranscribeSettings} />
+        <SummaryPanel document={docKey} title={title} cues={cues} videoUrl={source?.pageUrl} visible={view === "summary"}
+          connected={connected} busy={busy} trustedActionsOnly={embedded} onSeek={time => {
+            clearLoop();
+            void control({ kind: "seek", value: time, play: true });
+          }} onSettings={openTranscribeSettings} />
       </div>
       <div className="playback-footer">
         <div className="progress-track">
@@ -1348,7 +1376,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     </section>
   );
   return (
-    <div lang="zh-CN" role={isExtension && !embedded ? "main" : undefined}
+    <div lang="zh-CN" data-theme={theme} role={isExtension && !embedded ? "main" : undefined}
       className={isExtension ? "extension-shell" + (embedded ? " embedded-shell" : "") : "web-shell"}>
       {!isExtension && (
         <>

@@ -396,18 +396,44 @@ try {
     catch (e) { console.log('RECOVERY', await worker.evaluate(() => chrome.storage.session.get(null)), await panel.locator('body').innerText()); throw e; }
     assert(!(await panel.getByRole("button", { name: "播放", exact: true }).isDisabled()));
   });
-  await test("YouTube 适配：隔离数据验证轨道与 JSON3 请求", async () => {
+  await test("YouTube 适配：空字幕恢复、默认语言、播放器请求与 CC 状态恢复", async () => {
     const yt = await context.newPage();
     let requested = false;
+    let emptyRequests = 0;
     await yt.route("**/*", async (route) => {
       const u = new URL(route.request().url());
       if (u.pathname === "/watch")
         await route.fulfill({
           contentType: "text/html",
-          body: '<title>YT fixture</title><video></video><script>window.ytInitialPlayerResponse={captions:{playerCaptionsTracklistRenderer:{captionTracks:[{baseUrl:"https://www.youtube.com/api/timedtext?v=fixture",languageCode:"en",name:{simpleText:"English"}}]}}}</script>',
+          body: `<title>YT fixture</title><video></video>
+            <button class="ytp-subtitles-button" aria-label="CC" aria-pressed="false">CC</button>
+            <script>
+              window.ytInitialPlayerResponse = {
+                videoDetails: {videoId: "fixture", title: "Original English video"},
+                captions: {playerCaptionsTracklistRenderer: {
+                  defaultAudioTrackIndex: 0,
+                  audioTracks: [{defaultCaptionTrackIndex: 1}],
+                  captionTracks: ["ar", "en"].map(lang => ({
+                    baseUrl: "https://www.youtube.com/api/timedtext?v=fixture&lang=" + lang,
+                    languageCode: lang, name: {simpleText: lang === "en" ? "English" : "Arabic"}
+                  }))
+                }}
+              };
+              const cc = document.querySelector(".ytp-subtitles-button");
+              cc.onclick = () => {
+                const on = cc.getAttribute("aria-pressed") !== "true";
+                cc.setAttribute("aria-pressed", String(on));
+                if (on) fetch("/api/timedtext?v=fixture&lang=en&pot=fixture-proof&c=WEB&fmt=json3");
+              };
+            </script>`,
         });
       else if (u.pathname === "/api/timedtext") {
-        requested = u.searchParams.get("fmt") === "json3";
+        if (!u.searchParams.get("pot")) {
+          emptyRequests++;
+          await route.fulfill({ status: 200, body: "" });
+          return;
+        }
+        requested = u.searchParams.get("fmt") === "json3" && u.searchParams.get("lang") === "en";
         await route.fulfill({
           json: {
             events: [
@@ -422,15 +448,24 @@ try {
       } else await route.fulfill({ status: 404, body: "" });
     });
     await yt.goto("https://www.youtube.com/watch?v=fixture");
+    // The production service worker must recover the first empty response on
+    // its own, before any direct source-function probe can populate the cache.
+    await until(async () => await yt.locator("#captionlens-embedded .cue").count() === 1);
+    assert(emptyRequests > 0);
+    assert(requested);
+    assert.equal(await yt.getByRole("button", { name: "CC", exact: true }).getAttribute("aria-pressed"), "false");
     const sources = await yt.evaluate(inspectPage);
     assert.equal(sources[0].tracks[0].label, "English");
+    assert.equal(sources[0].title, "Original English video");
     const text = await yt.evaluate(
       async ({ fn, track, url }) =>
         await (0, eval)("(" + fn + ")")(0, track, url),
       { fn: readTrack.toString(), track: sources[0].tracks[0], url: yt.url() },
     );
     assert(requested);
+    assert(emptyRequests > 0);
     assert(JSON.parse(text).events[0].segs[0].utf8 === "Fixture caption");
+    assert.equal(await yt.getByRole("button", { name: "CC", exact: true }).getAttribute("aria-pressed"), "false");
     await yt.close();
   });
   await test("Bilibili 自动展开、分 P、当前位置定位与双模式", async () => {

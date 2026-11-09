@@ -1,6 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "../App";
+import { readReadingTheme } from "../lib/useReadingTheme";
 
 declare const __CAPTIONLENS_CSS__: string;
 
@@ -60,11 +61,18 @@ if (scope.__captionLensEmbedded) {
     }
     if (renderPending && host.isConnected) {
       renderPending = false;
-      root.render(<App key={++generation} embedded onClose={close} />);
+      const current = ++generation;
+      void readReadingTheme().catch(() => "light" as const).then(initialTheme => {
+        // A refresh or close can supersede an in-flight preference read.
+        if (current !== generation) return;
+        root.render(<App key={current} initialTheme={initialTheme} embedded onClose={close} />);
+      });
     }
   }
   const observer = new MutationObserver(mount);
   function close() {
+    generation++;
+    renderPending = false;
     const hadFocus = document.activeElement === host;
     observer.disconnect();
     root.unmount();

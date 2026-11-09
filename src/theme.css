@@ -1,0 +1,102 @@
+/* Only standalone pages set this attribute; embedded panels keep their theme local. */
+:root[data-captionlens-theme] { color-scheme: light; }
+:root[data-captionlens-theme="dark"] {
+  color-scheme: dark;
+  background: #17181d;
+  color: #e8e7ee;
+}
+
+/* Keep the theme on the app shell so embedded panels never recolor their host. */
+.web-shell[data-theme] {
+  min-height: 100dvh;
+  background: #f6f5f2;
+}
+[data-theme] { color-scheme: light; }
+[data-theme="dark"] {
+  color-scheme: dark;
+  --theme-bg: #17181d;
+  --theme-panel: #202127;
+  --theme-surface: #292a33;
+  --theme-hover: #31303e;
+  --theme-border: #41404e;
+  --theme-input-border: #777383;
+  --theme-text: #e8e7ee;
+  --theme-muted: #b7b3c3;
+  --theme-accent: #d3b3f0;
+  --theme-active: #383044;
+  --theme-active-border: #8d71a4;
+  --theme-active-text: #efdcff;
+  color: var(--theme-text);
+}
+.web-shell[data-theme="dark"], .extension-shell[data-theme="dark"] {
+  background: var(--theme-bg);
+}
+.extension-shell[data-theme="dark"],
+.extension-shell[data-theme="dark"] :is(.extension-brand, .panel-top, .title-line, .panel-tabs, .tools, .caption-list) {
+  background: var(--theme-panel);
+  color: var(--theme-text);
+}
+[data-theme="dark"] .title-line h2 { color: var(--theme-text); }
+[data-theme="dark"] :is(.caption-panel, .video-card, .playback-footer, .dropdown) {
+  background: var(--theme-panel);
+  color: var(--theme-text);
+  border-color: var(--theme-border);
+  box-shadow: none;
+}
+[data-theme="dark"] :is(.settings-box, .search, .note, .speed, .follow, .learning-tip, .stage-label, .author-avatar, .tip-icon, .lesson-tag) {
+  background: var(--theme-surface);
+  border-color: var(--theme-border);
+}
+[data-theme="dark"] :is(.tools select, .note textarea) {
+  background: var(--theme-bg);
+  color: var(--theme-text);
+}
+.embedded-shell[data-theme="dark"],
+[data-theme="dark"] :is(.site-header, .site-footer, .video-meta, .panel-tabs, .extension-brand, .pill, .mode-button, .outline-button) {
+  border-color: var(--theme-border);
+}
+[data-theme="dark"] .outline-button { background: var(--theme-surface); }
+[data-theme="dark"] .dropdown button { color: var(--theme-text); }
+[data-theme="dark"] .search button { color: var(--theme-muted); }
+[data-theme="dark"] .header-divider { background: var(--theme-border); }
+[data-theme="dark"] :is(.search, .tools select, .speed, .note textarea) { border-color: var(--theme-input-border); }
+[data-theme="dark"] :is(.cue-text, .caption-panel, .summary-markdown, .extension-brand > strong, .note > p, .search input, .notes-list .note-text) { color: var(--theme-text); }
+[data-theme="dark"] :is(.panel-eyebrow, .panel-top > p, .icon-button, .cue-time, .cue-actions button, .translation, .pill, .play-time, .speed, .follow, .mode-button, .connection-status, .empty, .empty p, .loading, .settings-box, .settings-box p, .summary-meta, .summary-disclosure, .summary-copy-status, .header-caption, .version, .eyebrow, .workspace-heading p, .privacy-tag, .video-info p, .video-meta small, .feature-row span, .feature-row small, .install-tip, .site-footer, .tip-number) { color: var(--theme-muted); }
+[data-theme="dark"] .panel-tabs > button:not(.icon-button) { color: var(--theme-muted); }
+[data-theme="dark"] :is(input, textarea)::placeholder { color: var(--theme-muted); }
+[data-theme="dark"] :is(h1 > span, .brand strong > span, .extension-brand > strong > span, .lesson-tag, .stage-label, .author-avatar, .learning-tip, .learning-tip h3, .learning-tip p, .tip-icon, .feature-row > div, .note-time, .text-button, .empty h3, .settings-box label, .loop-banner, .summary-status, .summary-markdown a) { color: var(--theme-accent); }
+[data-theme="dark"] .panel-tabs > button.selected {
+  color: var(--theme-accent) !important;
+  border-bottom-color: var(--theme-active-border) !important;
+}
+[data-theme="dark"] button:hover:not(:disabled) { color: var(--theme-accent); }
+[data-theme="dark"] :is(.icon-button:hover, .pill:hover, .dropdown button:hover, .outline-button:hover, .cue:hover) { background: var(--theme-hover); }
+[data-theme="dark"] .cue.active,
+[data-theme="dark"] :is(.pill.on, .follow.on),
+[data-theme="dark"] .panel-tabs-actions .icon-button:is([aria-expanded="true"], [aria-pressed="true"]) {
+  color: var(--theme-active-text);
+  background: var(--theme-active);
+  border-color: var(--theme-active-border);
+}
+[data-theme="dark"] .cue.active::before { background: var(--theme-accent); }
+[data-theme="dark"] .cue.active :is(.cue-text, .translation),
+[data-theme="dark"] .cue-text:hover:not(:disabled) { color: var(--theme-active-text); }
+[data-theme="dark"] .cue-actions { background: rgb(32 33 39 / 92%); }
+[data-theme="dark"] .cue.active .cue-actions { background: rgb(56 48 68 / 92%); }
+[data-theme="dark"] .cue-actions button.saved { color: var(--theme-accent); }
+[data-theme="dark"] .cue-actions button.saved svg.lucide-star { fill: #70547f; }
+[data-theme="dark"] .progress-track { background: var(--theme-surface); }
+[data-theme="dark"] .progress-track > div { background: var(--theme-accent); }
+[data-theme="dark"] :is(.play-button, .primary-button) { color: #fff; background: #705084; }
+[data-theme="dark"] :is(.play-button, .primary-button):hover:not(:disabled) { color: #fff; background: #806095; }
+[data-theme="dark"] .settings-box input { accent-color: var(--theme-accent); }
+[data-theme="dark"] .caption-list { scrollbar-color: #777383 transparent; }
+[data-theme="dark"] mark { background: #6d571e; color: #fff3c4; }
+[data-theme="dark"] .error { background: #372d24; border-color: #795b37; color: #f1ce9b; }
+[data-theme="dark"] .summary-error { color: #ffabb8; }
+[data-theme="dark"] .summary-markdown a[aria-disabled="true"] { color: var(--theme-muted); }
+[data-theme="dark"] .summary-markdown :is(blockquote, th, td, hr) { border-color: var(--theme-input-border); }
+[data-theme="dark"] .summary-markdown pre { background: var(--theme-bg); }
+[data-theme="dark"] .toast { background: #43334f; color: #fff; }
+[data-theme="dark"] :is(button, a, input, select, textarea, .caption-list):focus-visible { outline-color: var(--theme-accent); }
+[data-theme="dark"] .search:focus-within { border-color: var(--theme-accent); box-shadow: 0 0 0 1px var(--theme-accent); }

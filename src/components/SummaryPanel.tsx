@@ -1,24 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { LoaderCircle, Play, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import { Copy, LoaderCircle, RefreshCw, Settings2, Sparkles } from "lucide-react";
 import type { Cue } from "../types";
-import { clock } from "../lib/captions";
 import { isExtension, send } from "../lib/bridge";
-import type { SummaryRecord } from "../lib/summary";
+import { summaryMarkdown, type SummaryRecord } from "../lib/summary";
+import { SummaryMarkdown } from "./SummaryMarkdown";
+import { copyText } from "../lib/clipboard";
 
 type Props = {
   document: string;
   title: string;
   cues: Cue[];
+  videoUrl?: string;
   visible: boolean;
   connected: boolean;
   busy: boolean;
   trustedActionsOnly?: boolean;
-  onSeek: (index: number) => void;
+  onSeek: (time: number) => void;
   onSettings: () => void;
 };
 
-export function SummaryPanel({ document, title, cues, visible, connected, busy, trustedActionsOnly = false, onSeek, onSettings }: Props) {
-  const input = useMemo(() => ({ document, title, cues }), [document, title, cues]);
+export function SummaryPanel({ document, title, cues, videoUrl, visible, connected, busy, trustedActionsOnly = false, onSeek, onSettings }: Props) {
+  const input = useMemo(() => ({ document, title, cues, videoUrl }), [document, title, cues, videoUrl]);
   const [state, setState] = useState<{ input: typeof input; record?: SummaryRecord; loading: boolean; error: string; readError: string }>({ input, loading: true, error: "", readError: "" });
   const session = useRef<{ input: typeof input; key: string; live: boolean; pending: boolean; revision: number } | null>(null);
   const autoAttempted = useRef(new Set<string>());
@@ -26,6 +28,9 @@ export function SummaryPanel({ document, title, cues, visible, connected, busy, 
   const record = currentState.record;
   const running = record?.status === "running";
   const [acting, setActing] = useState(false);
+  const markdown = useMemo(() => record?.summary ? summaryMarkdown(record.summary, cues, videoUrl) : "", [record?.summary, cues, videoUrl]);
+  const maxTime = useMemo(() => cues.reduce((end, cue) => Math.max(end, cue.end), 0), [cues]);
+  const [copyFeedback, setCopyFeedback] = useState<{ markdown: string; message: string }>();
 
   useEffect(() => {
     const current = { input, key: "", live: true, pending: false, revision: 0 };
@@ -94,18 +99,26 @@ export function SummaryPanel({ document, title, cues, visible, connected, busy, 
 
   const message = currentState.error || currentState.readError || (record?.status === "error" ? record.message : "");
   const trusted = (event: React.MouseEvent) => !trustedActionsOnly || event.isTrusted;
+  async function copy(root: Document | ShadowRoot) {
+    try { await copyText(markdown, root); setCopyFeedback({ markdown, message: "已复制 Markdown" }); }
+    catch (error) { setCopyFeedback({ markdown, message: error instanceof Error ? error.message : "复制失败，请选中正文复制。" }); }
+  }
   if (!visible) return null;
   return <section className="summary-panel" aria-label="视频总结">
     <div className="summary-toolbar">
       <button className="pill" onClick={onSettings}><Settings2 size={14} aria-hidden="true" />AI 连接设置</button>
+      {markdown && <button className="pill" onClick={event => {
+        if (trusted(event)) void copy(event.currentTarget.getRootNode() as Document | ShadowRoot);
+      }}><Copy size={14} aria-hidden="true" />复制 Markdown</button>}
       {record?.summary && !running && <button className="pill" disabled={busy || acting || currentState.loading} onClick={event => { if (trusted(event)) void act(); }}>
         <RefreshCw size={14} aria-hidden="true" />重新生成
       </button>}
     </div>
+    <div className="summary-copy-status" role="status">{copyFeedback?.markdown === markdown ? copyFeedback.message : ""}</div>
     {!record?.summary && !running && <div className="empty summary-empty">
       <Sparkles size={32} aria-hidden="true" />
-      <h3>把视频整理成清晰的要点</h3>
-      <p>{!isExtension ? "请在扩展中配置 AI 连接并生成总结。" : !cues.length ? "先读取或导入字幕，再生成总结。" : "首次打开此页会自动总结，点击关键点即可跳转播放。"}</p>
+      <h3>分段读懂视频</h3>
+      <p>{!isExtension ? "请在扩展中配置 AI 连接并生成总结。" : !cues.length ? "先读取或导入字幕，再生成总结。" : "首次打开此页会自动总结，点击文中的时间链接即可跳转播放。"}</p>
       {isExtension && <button className="primary-button" disabled={!cues.length || busy || acting || currentState.loading} onClick={event => { if (trusted(event)) void act(); }}>
         <Sparkles size={15} aria-hidden="true" />{acting ? "正在提交…" : currentState.loading ? "读取总结…" : "生成总结"}
       </button>}
@@ -117,20 +130,7 @@ export function SummaryPanel({ document, title, cues, visible, connected, busy, 
     {message && <p className="summary-error" role="alert">{message}</p>}
     {record?.summary && <>
       <p className="summary-meta">{record.summaryModel ?? record.model}{running || record.status === "error" ? " · 显示上次总结" : " · 已保存在本机"}</p>
-      <h3 className="summary-heading">内容概览</h3>
-      <p className="summary-overview">{record.summary.overview}</p>
-      <h3 className="summary-heading">关键要点</h3>
-      <ol className="summary-points">
-        {record.summary.points.map((point, index) => {
-          const cue = cues[point.cueIndex];
-          if (!cue) return null;
-          return <li key={index}><button className="summary-point" disabled={!connected || busy}
-            title={"从 " + clock(cue.start) + " 播放"} onClick={() => onSeek(point.cueIndex)}>
-            <span className="summary-point-top"><span className="summary-time"><Play size={12} aria-hidden="true" />{clock(cue.start)}</span><strong>{point.title}</strong></span>
-            <span className="summary-detail">{point.detail}</span>
-          </button></li>;
-        })}
-      </ol>
+      <SummaryMarkdown markdown={markdown} videoUrl={videoUrl} maxTime={maxTime} enabled={connected && !busy} onSeek={onSeek} />
     </>}
     <p className="summary-disclosure">首次打开「AI总结」时发送标题与字幕，已有总结直接复用。本机保留最近使用的 20 份总结。</p>
   </section>;

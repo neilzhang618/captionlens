@@ -23,7 +23,7 @@ export function createSummaryJobs(store: Store) {
       signal.throwIfAborted();
       const text = await chatCompletion(settings, summaryMessages(input), signal);
       signal.throwIfAborted();
-      const summary = parseSummary(text, input.cues);
+      const summary = parseSummary(text);
       if (!sameAISettings(settings, await store.settings())) throw new Error(changedMessage);
       signal.throwIfAborted();
       record.summary = summary;

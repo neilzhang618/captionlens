@@ -38,10 +38,26 @@ const { createRequire } = await import('node:module');
 const { dirname, join } = await import('node:path');
 const require = createRequire(import.meta.url);
 const notices = [];
-for (const name of ['react', 'react-dom', 'lucide-react', 'scheduler', 'tailwindcss']) {
-  const packagePath = require.resolve(name + '/package.json', { paths: [dirname(require.resolve('react-dom/package.json')), process.cwd()] });
-  const metadata = JSON.parse(await readFile(packagePath, 'utf8'));
-  const license = await readFile(join(dirname(packagePath), 'LICENSE'), 'utf8');
+const licensed = new Set();
+async function collectLicense(name, from = process.cwd()) {
+  if (name.startsWith('@types/')) return;
+  let directory = dirname(require.resolve(name, { paths: [from] }));
+  let metadata;
+  while (true) {
+    metadata = await readFile(join(directory, 'package.json'), 'utf8').then(JSON.parse).catch(() => undefined);
+    if (metadata?.name === name) break;
+    const parent = dirname(directory);
+    if (parent === directory) throw new Error('Cannot locate license package: ' + name);
+    directory = parent;
+  }
+  const identity = name + '@' + metadata.version;
+  if (licensed.has(identity)) return;
+  licensed.add(identity);
+  const filename = (await readdir(directory)).find(file => /^licen[cs]e(?:\..*)?$/i.test(file));
+  if (!filename) throw new Error('Missing license notice for ' + identity);
+  const license = await readFile(join(directory, filename), 'utf8');
   notices.push('# ' + name + ' ' + metadata.version + '\n\n' + license);
+  for (const dependency of Object.keys(metadata.dependencies ?? {})) await collectLicense(dependency, directory);
 }
+for (const name of ['react', 'react-dom', 'lucide-react', 'tailwindcss', 'react-markdown', 'remark-gfm']) await collectLicense(name);
 await writeFile('dist/THIRD_PARTY_NOTICES.md', notices.join('\n\n---\n\n'));

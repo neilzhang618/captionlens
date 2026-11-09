@@ -56,7 +56,7 @@ export function AIOptions() {
   return <section aria-labelledby="ai-settings-title" id="ai-settings">
     <p className="eyebrow">AI · 视频总结</p>
     <h2 id="ai-settings-title">连接模型，整理视频要点。</h2>
-    <p className="intro">支持 OpenAI 兼容的 Chat Completions API。使用当前字幕生成中文概览和关键点，点击关键点可跳转到视频对应位置播放。</p>
+    <p className="intro">支持 OpenAI 兼容的 Chat Completions API。使用当前字幕生成 Markdown 分段总结，点击文中的时间链接可跳转到视频对应位置播放。</p>
     <form onSubmit={event => { event.preventDefault(); void act("save"); }}>
       <fieldset disabled={!loaded || !!busy}>
         <label htmlFor="ai-url">AI 服务地址</label>

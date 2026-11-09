@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSummaryJobs } from "../src/lib/summary-jobs";
-import { summaryKey, type SummaryInput, type SummaryRecord } from "../src/lib/summary";
+import { summaryKey, summaryMessages, type SummaryInput, type SummaryRecord } from "../src/lib/summary";
 
 const input: SummaryInput = { document: "video-a", title: "A", cues: [{ start: 2.5, end: 5, text: "point" }] };
-const answer = { overview: "概览", points: [{ cueIndex: 0, title: "要点", detail: "细节" }] };
-const response = () => Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
+const answer = { markdown: "# 概览\n\n## 主题\n\n细节 [00:02](#t=2.5)" };
+const response = () => Response.json({ choices: [{ message: { content: answer.markdown } }] });
 let records: Map<string, SummaryRecord>;
 let settings: { url: string; apiKey: string; model: string };
 let jobs: ReturnType<typeof createSummaryJobs>;
@@ -48,6 +48,25 @@ describe("summary tasks", () => {
     await settled(one.key);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+  it.each([
+    { overview: "旧总结", points: [{ cueIndex: 0, title: "主题", detail: "旧模型已经完成的总结" }] },
+    { markdown: "# 缓存总结\n\n正文 [00:00](#t=0)" },
+  ])("reads an existing cache above the new prompt budget and keeps it if regeneration fails (%j)", async summary => {
+    const large: SummaryInput = { document: "youtube:fixture", title: "长视频",
+      videoUrl: "https://www.youtube.com/watch?v=fixture",
+      cues: Array.from({ length: 2000 }, (_, i) => ({ start: i * 2, end: i * 2 + 2, text: "a".repeat(26) })) };
+    // Older cache keys predate videoUrl and the Markdown prompt.
+    const key = await summaryKey({ ...large, videoUrl: undefined });
+    const saved: SummaryRecord = { key, status: "ready", message: "已完成", model: "old-model", updatedAt: 1, summary };
+    records.set(key, saved);
+    expect(() => summaryMessages(large)).toThrow("提示词过长");
+    expect(await jobs.start(large)).toEqual(saved);
+    expect(fetch).not.toHaveBeenCalled();
+    await jobs.start(large, true);
+    expect(await settled(key)).toMatchObject({ status: "error", message: expect.stringContaining("提示词过长"),
+      summary, summaryModel: "old-model" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("cancels a request and permits an explicit retry", async () => {
     hold();
     const record = await jobs.start(input);
@@ -88,7 +107,7 @@ describe("summary tasks", () => {
     const record = await jobs.start(input);
     await settled(record.key);
     settings.model = "new-model";
-    fetch.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "bad output" } }] }));
+    fetch.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: "{}" } }] }));
     await jobs.start(input, true);
     const failed = await settled(record.key);
     expect(failed?.status).toBe("error");
