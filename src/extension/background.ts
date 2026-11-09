@@ -4,8 +4,10 @@ import type { VideoSource, Track, Control, BookmarkOperation, BookmarkRecord } f
 import { isAutoVideoPage } from "../lib/sites";
 import { createBookmarkStore } from "../lib/bookmarks";
 import { pageAudio, type AudioRequest } from "./audio";
-import { emptySettings, normalizeSettings, testTranscribeService, serviceOrigin, settingsKey, transcriptionKey, type TranscribeSettings } from "../lib/transcribe";
+import { emptySettings, listTranscribeModels, normalizeSettings, testTranscribeService, serviceOrigin, settingsKey, transcriptionKey, type TranscribeSettings } from "../lib/transcribe";
 import { getTranscription } from "../lib/transcribe-db";
+import { aiSettingsKey, aiServiceOrigin, emptyAISettings, listAIModels, normalizeAISettings, requireAISettings, type AISettings } from "../lib/ai";
+import type { SummaryInput } from "../lib/summary";
 let creatingOffscreen: Promise<void> | undefined;
 async function ensureTranscriber() {
   if (creatingOffscreen) return creatingOffscreen;
@@ -13,13 +15,23 @@ async function ensureTranscriber() {
     const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
     if (!contexts.length) await chrome.offscreen.createDocument({
       url: "offscreen.html", reasons: [chrome.offscreen.Reason.BLOBS],
-      justification: "Assemble video audio blobs and transcribe them across page reloads without interrupting uploads.",
+      justification: "Assemble video audio blobs and keep transcription and AI summary requests running across page reloads.",
     });
   })();
   try { await creatingOffscreen; } finally { creatingOffscreen = undefined; }
 }
 let settingsRevision = 0;
+let aiSettingsRevision = 0;
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[aiSettingsKey]) {
+    const revision = ++aiSettingsRevision;
+    void (async () => {
+      const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
+      if (revision !== aiSettingsRevision || !contexts.length) return;
+      const settings = normalizeAISettings(changes[aiSettingsKey].newValue ?? emptyAISettings);
+      await chrome.runtime.sendMessage({ target: "summarizer", type: "settingsChanged", settings });
+    })().catch(() => {});
+  }
   if (area !== "local" || !changes[settingsKey]) return;
   const revision = ++settingsRevision;
   void (async () => {
@@ -60,10 +72,14 @@ async function openEmbedded(tabId: number) {
   await chrome.action.setTitle({ tabId, title: "打开 CaptionLens" });
 }
 type Request =
+  | { type: "aiSettings" }
+  | { type: "listAIModels" | "testAI"; settings: AISettings }
+  | { type: "summaryStart" | "summaryPrepare"; input: SummaryInput; regenerate?: boolean }
+  | { type: "summaryRead" | "summaryCancel"; key: string }
   | { type: "transcribeSettings" }
   | { type: "openOptions" }
-  | { type: "testTranscribe"; settings: TranscribeSettings }
-  | { type: "transcribe"; source: VideoSource; retry?: boolean }
+  | { type: "testTranscribe" | "listTranscribeModels"; settings: TranscribeSettings }
+  | { type: "transcribe"; source: VideoSource; retry?: boolean; regenerate?: boolean; refresh?: boolean }
   | { type: "audio"; source: VideoSource; request: AudioRequest }
   | { type: "bookmarks"; key: string; operation?: BookmarkOperation; operationId?: string }
   | { type: "autoActivate"; pageUrl: string }
@@ -75,16 +91,46 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   const contentTabId = sender.url?.startsWith(chrome.runtime.getURL(""))
     ? undefined : sender.tab?.id;
   if (request.type === "openOptions") return chrome.runtime.openOptionsPage();
+  if (request.type === "aiSettings") {
+    if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("AI 配置仅供后台读取。");
+    const settings = normalizeAISettings((await chrome.storage.local.get(aiSettingsKey))[aiSettingsKey] ?? emptyAISettings);
+    requireAISettings(settings);
+    if (!await chrome.permissions.contains({ origins: [aiServiceOrigin(settings.url)] }))
+      throw new Error("AI 服务访问权限已被撤销，请在扩展选项中重新保存设置。");
+    return settings;
+  }
+  if (request.type === "listAIModels" || request.type === "testAI") {
+    if (sender.url !== chrome.runtime.getURL("options.html")) throw new Error("请在扩展选项页配置 AI 服务。");
+    const settings = normalizeAISettings(request.settings);
+    if (!settings.url || !await chrome.permissions.contains({ origins: [aiServiceOrigin(settings.url)] }))
+      throw new Error("请先授予所填写 AI 服务的访问权限。");
+    if (request.type === "listAIModels") return listAIModels(settings);
+    requireAISettings(settings);
+    await ensureTranscriber();
+    const reply = await chrome.runtime.sendMessage({ target: "summarizer", type: "testAI", settings });
+    if (!reply?.ok) throw new Error(reply?.error || "无法连接 AI 后台。");
+    return reply.data;
+  }
+  if (request.type === "summaryStart" || request.type === "summaryPrepare" || request.type === "summaryRead" || request.type === "summaryCancel") {
+    if ("key" in request && !/^summary:v1:[a-f0-9]{64}$/.test(request.key)) throw new Error("无效的总结标识。");
+    await ensureTranscriber();
+    const reply = await chrome.runtime.sendMessage({ ...request, target: "summarizer" });
+    if (!reply?.ok) throw new Error(reply?.error || "无法连接 AI 总结后台。");
+    return reply.data;
+  }
   if (request.type === "transcribeSettings") {
     if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("转写配置仅供后台读取。");
-    return normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+    const settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+    if (settings.url && !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] }))
+      throw new Error("转写服务访问权限已被撤销，请在扩展设置页重新保存。");
+    return settings;
   }
-  if (request.type === "testTranscribe") {
+  if (request.type === "testTranscribe" || request.type === "listTranscribeModels") {
     if (sender.url !== chrome.runtime.getURL("options.html")) throw new Error("请在扩展设置页测试服务。");
     const settings = normalizeSettings(request.settings);
     if (!settings.url || !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] }))
       throw new Error("请先授予所填写转写服务的访问权限。");
-    return testTranscribeService(settings);
+    return request.type === "listTranscribeModels" ? listTranscribeModels(settings) : testTranscribeService(settings);
   }
   if (request.type === "bookmarks")
     return bookmarks(request.key, request.operation, request.operationId);
@@ -140,15 +186,28 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
     if (!source.mediaIdentity) throw new Error("无法确认视频媒体身份。请刷新视频页后重试；blob 或受保护媒体可导入字幕文件。");
     const key = transcriptionKey(source);
     const cached = await getTranscription(key);
-    if (cached?.status === "ready") return cached;
+    // A cache sync interrupted by browser shutdown still carries a usable
+    // transcript. Configuration and permission checks only gate new work.
+    const usableCache = cached?.status === "ready" ? cached :
+      cached?.status === "running" && cached.refreshingCache && cached.cues?.length
+        ? { ...cached, status: "ready" as const, refreshingCache: false, message: "已使用缓存字幕" } : undefined;
+    if (!request.regenerate && (cached?.status === "ready" && !request.refresh || cached?.status === "error" && cached.cues?.length && !request.retry)) return cached;
     const settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
-    if (!settings.url) return { key, status: "disabled", updatedAt: Date.now(), message: "未找到网页字幕。可配置转写服务，或导入字幕文件。" };
-    if (settings.url && !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] }))
+    if (usableCache && !request.regenerate && (!settings.url || usableCache.endpoint !== settings.url || usableCache.protocol === "openai")) return usableCache;
+    if (!settings.url) return { key, status: "disabled", updatedAt: Date.now(), message: request.regenerate ? "请先配置转写服务，再重新生成字幕。" : "未找到网页字幕。可配置转写服务，或导入字幕文件。" };
+    if (settings.url && !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] })) {
+      if (usableCache && !request.regenerate) return usableCache;
       throw new Error("转写服务访问权限已被撤销，请在扩展设置页重新保存。");
-    await ensureTranscriber();
-    const reply = await chrome.runtime.sendMessage({ target: "transcriber", source, settings, retry: request.retry });
-    if (!reply?.ok) throw new Error(reply?.error || "无法连接转写后台。");
-    return reply.data;
+    }
+    try {
+      await ensureTranscriber();
+      const reply = await chrome.runtime.sendMessage({ target: "transcriber", source, settings, retry: request.retry, regenerate: request.regenerate, refresh: request.refresh });
+      if (!reply?.ok) throw new Error(reply?.error || "无法连接转写后台。");
+      return reply.data;
+    } catch (error) {
+      if (usableCache && !request.regenerate) return { ...usableCache, proofreadingError: "暂时无法同步 AI 校对结果，当前显示已缓存字幕。" };
+      throw error;
+    }
   }
   if (request.type === "audio") {
     if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("音频读取仅供转写后台使用。");
@@ -188,7 +247,7 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   throw new Error("不支持的操作。");
 }
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message?.target === "transcriber") return false;
+  if (message?.target === "transcriber" || message?.target === "summarizer") return false;
   if (
     sender.id !== chrome.runtime.id ||
     (!sender.url?.startsWith(chrome.runtime.getURL("")) &&

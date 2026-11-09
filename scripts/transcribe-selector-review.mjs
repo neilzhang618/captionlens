@@ -27,15 +27,38 @@ try {
         { ...base, index: 0, tracks: [], mediaIdentity: "media:http://selector-review.test/first.mp4" },
         { ...base, index: 1, tracks: [{ id: "en", kind: "native", language: "en", label: "English", index: 0 }], mediaIdentity: "media:http://selector-review.test/second.mp4" },
         { ...base, index: 2, tracks: [], mediaIdentity: "media:http://selector-review.test/third.mp4" },
+        { ...base, index: 3, tracks: [], pageUrl: "https://www.bilibili.com/video/BVfixture?p=1", mediaIdentity: "bilibili:BVfixture:303" },
       ];
+      window.fixtureSources = sources;
+      window.fixtureRegenerations = 0;
+      window.fixtureBadPolls = 0;
       const event = { addListener() {}, removeListener() {} };
       window.chrome = {
         runtime: { id: "fixture", sendMessage: async message => {
-          if (message.type === "capture") return { ok: true, data: sources };
-          if (message.type === "control") return { ok: true, data: { time: 0, duration: 30, paused: true, rate: 1 } };
+          if (message.type === "capture") {
+            if (window.fixtureNextUrl) {
+              sources[3] = { ...sources[3], pageUrl: window.fixtureNextUrl };
+              window.fixtureNextUrl = null;
+            }
+            return { ok: true, data: sources };
+          }
+          if (message.type === "control") {
+            if (message.command.kind === "state" && message.source.index === 3 && message.source.pageUrl !== sources[3].pageUrl) {
+              window.fixtureBadPolls++;
+              return { ok: false, error: "Video URL changed" };
+            }
+            return { ok: true, data: { time: 0, duration: 30, paused: true, rate: 1 } };
+          }
           if (message.type === "bookmarks") return { ok: true, data: { revision: 0, items: [] } };
           if (message.type === "track") return { ok: true, data: [{ start: 0, end: 3, text: "第二个视频的正常字幕" }] };
           if (message.type === "transcribe" && message.source.index === 0) return { ok: false, error: "第一个视频转写失败" };
+          if (message.type === "transcribe" && message.source.index === 3) {
+            if (message.regenerate) {
+              window.fixtureRegenerations++;
+              await new Promise(resolve => setTimeout(resolve, 2200));
+            }
+            return { ok: true, data: { status: "ready", cues: [{ start: 0, end: 3, text: window.fixtureRegenerations ? "新转写字幕" : "旧转写字幕" }] } };
+          }
           if (message.type === "transcribe" && message.source.index === 2) return new Promise(resolve => {
             window.finishOldTranscription = () => resolve({ ok: false, error: "已过期的第三个视频错误" });
           });
@@ -68,6 +91,21 @@ try {
     assert.equal(await page.getByRole("alert").count(), 0, "An obsolete transcription failure must not overwrite an imported transcript");
     assert.equal(await page.getByRole("button", { name: "重新读取字幕", exact: true }).isEnabled(), true);
     console.log("PASS " + (embedded ? "页面内" : "侧栏") + "：导入字幕后忽略已过期的转写失败");
+    passed++;
+
+    await page.getByLabel("选择视频", { exact: true }).selectOption("1:0:3");
+    await page.getByRole("button", { name: "旧转写字幕", exact: true }).waitFor();
+    // The video stays the same while sharing/tracking parameters change.
+    await page.evaluate(() => {
+      window.fixtureNextUrl = "https://www.bilibili.com/video/BVfixture?p=1&vd_source=changed";
+    });
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "重新读取字幕", exact: true }).click();
+    await page.getByRole("button", { name: "新转写字幕", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureRegenerations), 1);
+    assert.equal(await page.evaluate(() => window.fixtureBadPolls), 0);
+    assert.equal(await page.getByRole("alert").count(), 0);
+    console.log("PASS " + (embedded ? "页面内" : "侧栏") + "：同一视频的分享参数变化后确认仍重新转写");
     passed++;
     await page.close();
   }

@@ -1,0 +1,282 @@
+import { chromium } from "playwright";
+import AxeBuilder from "@axe-core/playwright";
+import { createServer } from "node:http";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+
+const root = resolve(import.meta.dirname, "..");
+const temporary = await mkdtemp(resolve(tmpdir(), "captionlens-summary-"));
+const extension = resolve(temporary, "extension");
+await cp(resolve(root, "dist"), extension, { recursive: true });
+const manifest = JSON.parse(await readFile(resolve(extension, "manifest.json"), "utf8"));
+assert(!manifest.host_permissions.some(origin => origin.includes("://*")));
+// Only this temporary test extension pre-grants fixture hosts. No user profile
+// or production permission is changed to bypass native permission dialogs.
+manifest.host_permissions.push("http://127.0.0.1/*", "http://captionlens.test/*");
+await writeFile(resolve(extension, "manifest.json"), JSON.stringify(manifest));
+
+const requests = [];
+let mode = "normal", held;
+const server = createServer(async (req, res) => {
+  const json = (body, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
+  if (req.headers.authorization !== "Bearer fixture-key") return json({}, 401);
+  if (req.url === "/v1/models") return json({ data: [{ id: "fixture-text" }, { id: "fixture-new" }] });
+  if (req.url !== "/v1/chat/completions") return json({}, 404);
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  if (body.messages[0]?.content === "Reply with exactly OK.") return json({ choices: [{ message: { content: "OK" } }] });
+  requests.push(body);
+  const subtitles = JSON.parse(body.messages[1].content).subtitles;
+  const content = mode === "invalid" ? "not a summary" : JSON.stringify({ overview: "这是一份基于字幕的中文概览。", points: [
+    { cueIndex: 0, title: "开场观点", detail: "理解视频的主要内容。" },
+    { cueIndex: Math.min(1, subtitles.length - 1), title: "关键方法", detail: "从对应字幕开始回看细节。" },
+  ] });
+  const finish = () => json({ choices: [{ message: { content } }] });
+  if (mode === "hold") held = finish;
+  else finish();
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const endpoint = "http://127.0.0.1:" + server.address().port;
+let context;
+const results = [];
+async function until(fn, timeout = 20000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) { if (await fn()) return; await new Promise(resolve => setTimeout(resolve, 70)); }
+  throw new Error("Summary condition timed out");
+}
+async function test(name, fn) { await fn(); results.push(name); console.log("PASS " + name); }
+try {
+  context = await chromium.launchPersistentContext(resolve(temporary, "profile"), {
+    channel: "chromium", headless: true, viewport: { width: 1200, height: 900 },
+    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension],
+  });
+  const errors = [];
+  context.on("page", page => page.on("pageerror", error => errors.push(error.message)));
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+  const id = new URL(worker.url()).host;
+  const options = await context.newPage();
+  await options.goto("chrome-extension://" + id + "/options.html");
+  const ai = options.locator("#ai-settings");
+  const call = (type, fields = {}) => options.evaluate(async ({ type, fields }) => {
+    const reply = await chrome.runtime.sendMessage({ type, ...fields });
+    if (!reply?.ok) throw new Error(reply?.error || "no reply");
+    return reply.data;
+  }, { type, fields });
+  const media = await readFile(resolve(root, "dist/demo.mp4"));
+  await context.route("http://captionlens.test/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/video.mp4") {
+      const range = route.request().headers().range?.match(/bytes=(\d+)-(\d*)/);
+      const start = Number(range?.[1] ?? 0), end = range?.[2] ? Math.min(+range[2], media.length - 1) : media.length - 1;
+      return route.fulfill({ status: range ? 206 : 200, contentType: "video/mp4", body: media.subarray(start, end + 1),
+        headers: { "accept-ranges": "bytes", ...(range ? { "content-range": "bytes " + start + "-" + end + "/" + media.length } : {}) } });
+    }
+    if (path === "/subtitles.vtt") return route.fulfill({ contentType: "text/vtt", body:
+      "WEBVTT\n\n00:00.000 --> 00:04.000\nOpening thought\n\n00:12.500 --> 00:16.000\nA useful method\n\n00:35.000 --> 00:40.000\nConclusion\n" });
+    return route.fulfill({ contentType: "text/html", body: '<meta charset="utf-8"><title>Summary fixture</title><video src="/video.mp4" controls style="width:500px"><track kind="subtitles" label="English" srclang="en" src="/subtitles.vtt" default></video>' });
+  });
+  async function video(path = "/watch") {
+    const page = await context.newPage();
+    await page.goto("http://captionlens.test" + path);
+    const tabId = await worker.evaluate(url => chrome.tabs.query({}).then(tabs => tabs.filter(tab => tab.url === url).sort((a, b) => b.id - a.id)[0]?.id), page.url());
+    await call("openEmbedded", { tabId });
+    await until(async () => await page.locator("#captionlens-embedded .cue").count() === 3);
+    return { page, host: page.locator("#captionlens-embedded"), tabId };
+  }
+  const first = await video();
+
+  await test("never summarizes before opening the AI tab; missing configuration is actionable", async () => {
+    assert.equal(requests.length, 0);
+    const tab = first.host.getByRole("button", { name: "AI总结", exact: true });
+    await tab.evaluate(button => button.click());
+    assert.equal(await tab.getAttribute("aria-pressed"), "false", "Host-page synthetic events must not activate AI");
+    await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await first.host.getByRole("alert").filter({ hasText: "配置 AI" }).waitFor();
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    assert.equal(requests.length, 0);
+    assert(await first.host.getByRole("alert").filter({ hasText: "配置 AI" }).isVisible());
+  });
+  await test("options configure a private connection, list/test the model and persist independently", async () => {
+    await ai.getByLabel("AI 服务地址", { exact: true }).fill(endpoint + "/v1/chat/completions");
+    await ai.getByLabel("AI API key", { exact: false }).fill("fixture-key");
+    await ai.getByRole("button", { name: "读取模型", exact: true }).click();
+    await ai.getByRole("status").filter({ hasText: "2 个模型" }).waitFor();
+    await ai.getByLabel("总结模型", { exact: true }).fill("fixture-text");
+    await ai.getByRole("button", { name: "测试 AI 连接", exact: true }).click();
+    await ai.getByRole("status").filter({ hasText: "连接成功" }).waitFor();
+    await ai.getByRole("button", { name: "保存 AI 设置", exact: true }).click();
+    await ai.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    await options.reload();
+    await until(async () => await ai.getByLabel("总结模型", { exact: true }).inputValue() === "fixture-text");
+    assert.equal(await ai.getByLabel("AI 服务地址", { exact: true }).inputValue(), endpoint + "/v1");
+    assert.equal(await options.getByLabel("转写服务地址", { exact: true }).inputValue(), "");
+    const forbidden = await options.evaluate(() => chrome.runtime.sendMessage({ type: "aiSettings" }));
+    assert.equal(forbidden.ok, false);
+    assert(!JSON.stringify(forbidden).includes("fixture-key"));
+    const audit = await new AxeBuilder({ page: options }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+    assert.deepEqual(audit.violations.map(v => v.id), []);
+  });
+  await test("first AI-tab visit starts automatically and key points seek and play exact cue times", async () => {
+    // A fresh panel has not yet attempted this video with missing settings.
+    await first.page.reload();
+    await call("openEmbedded", { tabId: first.tabId });
+    await first.host.locator(".cue").first().waitFor();
+    assert.equal(requests.length, 0);
+    await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await first.host.locator(".summary-point").nth(1).waitFor();
+    assert.equal(requests.length, 1);
+    await first.host.getByRole("button", { name: "重新生成", exact: true }).evaluate(button => button.click());
+    assert.equal(await first.host.getByRole("button", { name: "停止生成", exact: true }).count(), 0);
+    assert.equal(requests[0].model, "fixture-text");
+    assert(!JSON.stringify(requests[0]).includes("fixture-key"));
+    assert.equal(JSON.parse(requests[0].messages[1].content).subtitles[1].timestamp, "[00:12]");
+    await first.host.locator(".summary-point").nth(1).focus();
+    await first.page.keyboard.press("Enter");
+    await until(() => first.page.locator("video").evaluate(v => !v.paused && v.currentTime >= 12.5 && v.currentTime < 16));
+    await first.page.locator("video").evaluate(v => v.pause());
+    assert.equal(await first.host.getByRole("button", { name: /查看总结：自动跟随字幕已暂停/ }).isDisabled(), true);
+    const audit = await new AxeBuilder({ page: first.page }).include("#captionlens-embedded").withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+    assert.deepEqual(audit.violations.map(v => v.id), []);
+  });
+  await test("tab revisits, a second panel, and background recreation reuse cached summaries", async () => {
+    await first.host.getByRole("button", { name: "笔记", exact: true }).click();
+    await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await first.host.locator(".summary-point").first().waitFor();
+    const other = await video();
+    await other.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await other.host.locator(".summary-point").first().waitFor();
+    assert.equal(requests.length, 1);
+    await other.page.close();
+    await first.host.getByRole("button", { name: "笔记", exact: true }).click();
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await first.host.locator(".summary-point").first().waitFor();
+    assert.equal(requests.length, 1);
+  });
+  await test("changing model stops a running request and regeneration uses the new model", async () => {
+    mode = "hold";
+    await first.host.getByRole("button", { name: "重新生成", exact: true }).click();
+    await until(() => requests.length === 2);
+    await ai.getByLabel("总结模型", { exact: true }).fill("fixture-new");
+    await ai.getByRole("button", { name: "保存 AI 设置", exact: true }).click();
+    await first.host.getByRole("alert").filter({ hasText: "更改" }).waitFor();
+    held?.();
+    mode = "normal";
+    await first.host.getByRole("button", { name: "重新生成", exact: true }).click();
+    await first.host.locator(".summary-meta").filter({ hasText: "fixture-new · 已保存在本机" }).waitFor();
+    assert.equal(requests.length, 3);
+    assert.equal(requests.at(-1).model, "fixture-new");
+  });
+  await test("new subtitle content invalidates the cache and automatically summarizes while visible", async () => {
+    await first.host.getByLabel("导入字幕文件", { exact: true }).setInputFiles({ name: "new.srt", mimeType: "text/plain",
+      buffer: Buffer.from("1\n00:00:23,750 --> 00:00:28,000\nChanged transcript\n") });
+    await until(() => requests.length === 4);
+    await first.host.locator(".summary-point").first().waitFor();
+    assert.match(await first.host.locator(".summary-point").first().getAttribute("title"), /00:23/);
+    await first.host.locator(".summary-point").first().click();
+    try { await until(() => first.page.locator("video").evaluate(v => !v.paused && v.currentTime >= 23.75 && v.currentTime < 27)); }
+    catch (error) {
+      console.log("Imported subtitle playback state", await first.page.locator("video").evaluate(v => ({ time: v.currentTime, paused: v.paused, ready: v.readyState, duration: v.duration })));
+      console.log("Panel alerts", await first.host.getByRole("alert").allTextContents());
+      throw error;
+    }
+    await first.page.locator("video").evaluate(v => v.pause());
+  });
+  await test("narrow sidebar retains readable tabs, points and keyboard controls", async () => {
+    const panel = await context.newPage();
+    await panel.setViewportSize({ width: 320, height: 760 });
+    await panel.goto("chrome-extension://" + id + "/sidepanel.html?tabId=" + first.tabId);
+    await panel.locator(".cue").first().waitFor();
+    await panel.getByRole("button", { name: "AI总结", exact: true }).click();
+    await panel.locator(".summary-point").first().waitFor();
+    assert(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const audit = await new AxeBuilder({ page: panel }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+    assert.deepEqual(audit.violations.map(v => v.id), []);
+    await panel.close();
+  });
+  await first.page.close();
+  await test("persistent cache evicts the least recently visited of 20, not the most recently polled", async () => {
+    const inputs = Array.from({ length: 21 }, (_, index) => ({ document: "lru-" + index, title: "Cache " + index,
+      cues: [{ start: 0, end: 3, text: "LRU fixture " + index }] }));
+    const keys = [];
+    for (const input of inputs.slice(0, 20)) {
+      const record = await call("summaryStart", { input });
+      keys.push(record.key);
+      await until(async () => (await call("summaryRead", { key: record.key }))?.status === "ready");
+    }
+    // Visiting key 0 makes key 1 the LRU. Polling key 1 must not refresh recency.
+    await call("summaryPrepare", { input: inputs[0] });
+    await call("summaryRead", { key: keys[1] });
+    const last = await call("summaryStart", { input: inputs[20] });
+    await until(async () => (await call("summaryRead", { key: last.key }))?.status === "ready");
+    assert.equal((await call("summaryRead", { key: keys[0] }))?.status, "ready");
+    assert.equal(await call("summaryRead", { key: keys[1] }), undefined);
+    const count = await options.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("captionlens-summaries", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const count = await new Promise(resolve => {
+        const request = db.transaction("summaries").objectStore("summaries").count();
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      return count;
+    });
+    assert.equal(count, 20);
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    assert.equal((await call("summaryRead", { key: keys[0] }))?.status, "ready");
+    assert.equal(await call("summaryRead", { key: keys[1] }), undefined);
+  });
+  await test("restarting the background recovers all orphaned tasks and applies the LRU limit", async () => {
+    await worker.evaluate(() => chrome.offscreen.closeDocument());
+    const lastKey = await options.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open("captionlens-summaries", 1);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      let key;
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("summaries", "readwrite");
+        const store = tx.objectStore("summaries");
+        for (let i = 0; i < 25; i++) {
+          key = "summary:v1:" + i.toString(16).padStart(64, "0");
+          store.put({ key, status: "running", message: "interrupted", model: "fixture-text", updatedAt: 0, accessedAt: Date.now() + i });
+        }
+        tx.oncomplete = resolve;
+        tx.onabort = tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+      return key;
+    });
+    const before = requests.length;
+    assert.match((await call("summaryRead", { key: lastKey })).message, /中断/);
+    const states = await options.evaluate(async () => {
+      const db = await new Promise(resolve => {
+        const request = indexedDB.open("captionlens-summaries", 1);
+        request.onsuccess = () => resolve(request.result);
+      });
+      const rows = await new Promise(resolve => {
+        const request = db.transaction("summaries").objectStore("summaries").getAll();
+        request.onsuccess = () => resolve(request.result);
+      });
+      db.close();
+      return rows.map(row => row.status);
+    });
+    assert.equal(states.length, 20);
+    assert(states.every(state => state !== "running"));
+    assert.equal(requests.length, before, "Interrupted tasks must not be automatically resubmitted");
+  });
+  assert.deepEqual(errors, []);
+  console.log("All " + results.length + " summary E2E scenarios passed.");
+} finally {
+  await context?.close();
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+  await rm(temporary, { recursive: true, force: true });
+}

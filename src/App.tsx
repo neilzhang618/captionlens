@@ -52,7 +52,8 @@ import { useBookmarks } from "./lib/useBookmarks";
 import { randomId } from "./lib/id";
 import { scrollTranscript } from "./lib/scroll";
 import { readPreferredTracks } from "./lib/tracks";
-import { settingsKey, type Transcription } from "./lib/transcribe";
+import { settingsKey, transcriptionKey, type Transcription } from "./lib/transcribe";
+import { SummaryPanel } from "./components/SummaryPanel";
 const initialPlayback: Playback = {
   time: 0,
   duration: isExtension ? 0 : 84,
@@ -107,7 +108,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [tracksOpen, setTracksOpen] = useState(false);
-  const [view, setView] = useState<"captions" | "notes">("captions");
+  const [view, setView] = useState<"captions" | "notes" | "summary">("captions");
   const [bilingual, setBilingual] = useState(false);
   const [follow, setFollow] = useState(true);
   const [loop, setLoop] = useState<number | null>(null);
@@ -136,11 +137,11 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
   const positionedCues = useRef<Cue[] | null>(null);
   const positionedIndex = useRef(-1);
   const cancelFollowScroll = useRef<() => void>(() => {});
-  const scrollPositions = useRef({ captions: 0, notes: 0 });
+  const scrollPositions = useRef({ captions: 0, notes: 0, summary: 0 });
   // Keep the last started cue selected through gaps and after its end.
   const active = nearbyCue(cues, playback.time);
   const followIndex = active;
-  const followLabel = view === "notes" ? "笔记中" : query ? "搜索中" : follow ? "自动跟随" : "已锁定";
+  const followLabel = view === "notes" ? "笔记中" : view === "summary" ? "查看总结" : query ? "搜索中" : follow ? "自动跟随" : "已锁定";
   const captionKey = (s: VideoSource) =>
     s.tabId + ":" + s.frameId + ":" + s.index;
   const translationMap = useMemo(
@@ -402,16 +403,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
       );
     };
   }, [source, connected, owner, cancelDefaultTranslation]);
-  const readSourceCaptions = useCallback(async (next: VideoSource, token: number, retry = false) => {
+  const readSourceCaptions = useCallback(async (next: VideoSource, token: number, retry = false, regenerate = false) => {
     setTranscribing("");
     setCanRetryTranscription(false);
     let trackError = "";
-    if (next.tracks.length) {
+    if (!regenerate && next.tracks.length) {
       try { return await readPreferredTracks(next.tracks, track => send<Cue[]>({ type: "track", source: next, track })); }
       catch (error) { trackError = errorMessage(error); }
     }
     if (token !== generation.current) return null;
-    let result = await send<Transcription>({ type: "transcribe", source: next, retry });
+    let result = await send<Transcription>({ type: "transcribe", source: next, retry, regenerate, refresh: true });
     while (token === generation.current && result.status === "running") {
       setTranscribing(result.message);
       await new Promise(resolve => setTimeout(resolve, 1500));
@@ -420,11 +421,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     }
     if (token !== generation.current) return null;
     setTranscribing("");
-    if (result.status === "ready" && result.cues?.length) {
-      setToast("已使用转写字幕 · 已缓存");
+    setCanRetryTranscription(result.status === "error");
+    if ((result.status === "ready" || result.status === "error") && result.cues?.length) {
+      if (result.status === "error" && (regenerate || retry)) throw new Error(result.message + " 已保留上次字幕。");
+      if (result.status === "error") setError(result.message + " 已保留上次字幕。");
+      else {
+        setToast(result.message);
+        if (result.proofreadingError) setError(result.proofreadingError);
+      }
       return { cues: result.cues, trackId: "transcribed", translationId: "", translation: Promise.resolve({ cues: [] as Cue[], error: "" }) };
     }
-    setCanRetryTranscription(result.status === "error");
     throw new Error(result.status === "disabled" && trackError ? trackError + " 可配置转写服务自动生成字幕。" : result.message);
   }, []);
   const loadSource = useCallback(async (next: VideoSource, token: number) => {
@@ -444,7 +450,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
     if (token === generation.current && data) applyDefaultTracks(data);
   }, [applyDefaultTracks, cancelDefaultTranslation, readSourceCaptions]);
   const capture = useCallback(
-    async (tabId?: number, previous?: VideoSource) => {
+    async (tabId?: number, previous?: VideoSource, regenerate = false) => {
       if (!embedded) {
         tabId ??= targetTab.current;
         targetTab.current = tabId;
@@ -464,7 +470,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         setPlayback(initialPlayback);
         setQuery("");
         setToast("");
-        scrollPositions.current = { captions: 0, notes: 0 };
+        scrollPositions.current = { captions: 0, notes: 0, summary: 0 };
         positionedCues.current = null;
         setSource(null);
         setSources([]);
@@ -506,14 +512,18 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         }
         const next = found.find(s => previous && s.frameId === previous.frameId && s.index === previous.index) ?? found[0];
         const sameVideo = previous && next.tabId === previous.tabId && next.frameId === previous.frameId &&
-          next.index === previous.index && next.pageUrl === previous.pageUrl && next.mediaIdentity === previous.mediaIdentity;
+          next.index === previous.index && next.mediaIdentity === previous.mediaIdentity &&
+          (next.pageUrl === previous.pageUrl || regenerate && next.mediaIdentity && transcriptionKey(next) === transcriptionKey(previous));
         if (sameVideo) {
-          const data = await readSourceCaptions(next, token);
-          if (token !== generation.current) return;
+          // Resume control polling against the inspected player before a slow
+          // subtitle request. Old URL/identity failures must not cancel it.
+          controlGeneration.current++;
           setSources(found);
           setSource(next);
           setConnected(true);
           setDocKey(documentKey(next));
+          const data = await readSourceCaptions(next, token, false, regenerate);
+          if (token !== generation.current) return;
           if (data) applyDefaultTracks(data);
           setQuery("");
         } else {
@@ -861,7 +871,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
           onClick={() => changeView("captions")}
         >
           <FileText size={16} aria-hidden="true" />
-          字幕<span>{cues.length}</span>
+          字幕
         </button>
         <button
           className={view === "notes" ? "selected" : ""}
@@ -870,7 +880,16 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
           onClick={() => changeView("notes")}
         >
           <BookOpen size={16} aria-hidden="true" />
-          学习笔记<span>{bookmarks.length}</span>
+          笔记
+        </button>
+        <button
+          className={view === "summary" ? "selected" : ""}
+          aria-pressed={view === "summary"}
+          aria-controls={id + "-list"}
+          onClick={event => { if (!embedded || event.isTrusted) changeView("summary"); }}
+        >
+          <Sparkles size={16} aria-hidden="true" />
+          AI总结
         </button>
         <div className="panel-tabs-actions">
           <button
@@ -902,21 +921,27 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
             className={"icon-button " + (busy ? "spinning" : "")}
             aria-label="重新读取字幕"
             ref={refreshButton}
-            title="重新读取字幕"
+            title={trackId === "transcribed" ? "重新调用转写服务生成字幕（需要确认）" : "重新读取字幕"}
             disabled={busy}
-            onClick={() =>
-              isExtension
-                ? (clearLoop(), void capture(source?.tabId, source ?? undefined))
-                : (setCues(demoCues),
-                  setTranslation(demoTranslation),
-                  setBilingual(false),
-                  setTitle("给注意力一点空间"),
-                  setDocKey("demo-v1"),
-                  setVideoUrl("./demo.mp4"),
-                  clearLoop(),
-                  setQuery(""),
-                  setError(""))
-            }
+            onClick={event => {
+              if (isExtension) {
+                const regenerate = trackId === "transcribed" && !!source;
+                if (regenerate && embedded && !event.isTrusted) return;
+                if (regenerate && !window.confirm("重新生成这段视频的字幕？\n\n将使用当前配置的转写服务和模型，重新上传音频并调用 API，可能产生费用。成功后替换缓存，失败则保留上次字幕。")) return;
+                clearLoop();
+                void capture(source?.tabId, source ?? undefined, regenerate);
+              } else {
+                setCues(demoCues);
+                setTranslation(demoTranslation);
+                setBilingual(false);
+                setTitle("给注意力一点空间");
+                setDocKey("demo-v1");
+                setVideoUrl("./demo.mp4");
+                clearLoop();
+                setQuery("");
+                setError("");
+              }
+            }}
           >
             <RefreshCw size={15} aria-hidden="true" />
           </button>
@@ -1054,9 +1079,9 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
           </button>
         </div>
       )}
-      <div className="caption-list" ref={list} id={id + "-list"} data-testid="caption-list" aria-busy={busy}
-        role="region" aria-label={view === "captions" ? "字幕列表" : "学习笔记列表"}
-        aria-describedby={id + "-list-help"} tabIndex={0}
+      <div className="caption-list" ref={list} id={id + "-list"} data-testid="caption-list" aria-busy={busy && view !== "summary"}
+        role="region" aria-label={view === "captions" ? "字幕列表" : view === "notes" ? "学习笔记列表" : "AI总结"}
+        aria-describedby={view === "summary" ? undefined : id + "-list-help"} tabIndex={0}
         onFocusCapture={event => {
           if (event.target === event.currentTarget || (event.target as HTMLElement).matches(":focus-visible")) lockFollow();
         }}
@@ -1066,7 +1091,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
         onWheel={e => { if (!e.ctrlKey && (e.deltaY || e.deltaX)) lockFollow(); }}
         onTouchMove={lockFollow}
       >
-        {busy && !cues.length && (
+        {busy && !cues.length && view !== "summary" && (
           <div className="loading" aria-hidden="true">
             <LoaderCircle className="spinning" size={22} aria-hidden="true" />
             {transcribing || "正在读取字幕…"}
@@ -1208,6 +1233,8 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               <p>在字幕旁点击星标，添加你的思考。笔记会保存在这台设备上。</p>
             </div>
           ))}
+        <SummaryPanel document={docKey} title={title} cues={cues} visible={view === "summary"}
+          connected={connected} busy={busy} trustedActionsOnly={embedded} onSeek={index => seek(index, true)} onSettings={openTranscribeSettings} />
       </div>
       <div className="playback-footer">
         <div className="progress-track">
@@ -1280,7 +1307,7 @@ export default function App({ embedded = false, onClose }: { embedded?: boolean;
               aria-label={followLabel === "自动跟随" ? "自动跟随字幕" : followLabel + "：自动跟随字幕已暂停"}
               aria-pressed={follow && !query && view === "captions"}
               disabled={busy || Boolean(query) || view !== "captions"}
-              title={view === "notes" ? "查看笔记时暂停跟随" : query ? "清除搜索后可恢复跟随" : follow ? "滚动字幕列表或点击这里锁定位置" : "点击恢复自动跟随，定位到当前字幕"}
+              title={view === "notes" ? "查看笔记时暂停跟随" : view === "summary" ? "查看总结时暂停跟随" : query ? "清除搜索后可恢复跟随" : follow ? "滚动字幕列表或点击这里锁定位置" : "点击恢复自动跟随，定位到当前字幕"}
               onClick={() => follow ? lockFollow() : setFollow(true)}
             >
               <Focus size={14} aria-hidden="true" />

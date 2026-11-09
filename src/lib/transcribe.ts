@@ -2,9 +2,12 @@ import type { Cue, VideoSource } from "../types";
 import { documentKey } from "./bookmarks";
 import { normalizeCues, parseCaptions } from "./captions";
 
-export type TranscribeSettings = { url: string; apiKey: string };
+// Older saved settings have no model; an empty model preserves that default.
+export type TranscribeSettings = { url: string; apiKey: string; model?: string };
 export const settingsKey = "transcribeSettings:v1";
-export const emptySettings: TranscribeSettings = { url: "", apiKey: "" };
+export const emptySettings: TranscribeSettings = { url: "", apiKey: "", model: "" };
+export type TranscribeModels = { kind: "local" | "openai"; models: string[]; defaultModel?: string };
+export const transcriptionModel = (settings: Pick<TranscribeSettings, "model">) => settings.model?.trim() || "whisper-1";
 export type Transcription = {
   key: string;
   status: "disabled" | "running" | "ready" | "error";
@@ -12,7 +15,15 @@ export type Transcription = {
   cues?: Cue[];
   updatedAt: number;
   endpoint?: string;
+  model?: string;
   remoteJobId?: string;
+  localJobId?: string;
+  protocol?: "local" | "openai";
+  originalCues?: Cue[];
+  version?: "original" | "proofread";
+  proofreadingAttempted?: boolean;
+  proofreadingError?: string;
+  refreshingCache?: boolean;
 };
 
 export function normalizeSettings(value: TranscribeSettings): TranscribeSettings {
@@ -27,7 +38,9 @@ export function normalizeSettings(value: TranscribeSettings): TranscribeSettings
   url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/v1\/audio\/transcriptions$/, "").replace(/\/v1$/, "");
   const apiKey = value.apiKey.trim();
   if (/[\r\n]/.test(apiKey)) throw new Error("API key 不可包含换行。");
-  return { url: url.href.replace(/\/$/, ""), apiKey };
+  const model = value.model?.trim() ?? "";
+  if (/[\r\n]/.test(model)) throw new Error("模型 ID 不可包含换行。");
+  return { url: url.href.replace(/\/$/, ""), apiKey, model };
 }
 
 // Match patterns omit ports by Chrome's specification. Only this hostname is requested.
@@ -42,7 +55,13 @@ export function transcriptionKey(source: VideoSource) {
   return "transcript:v1:" + documentKey({ ...source, frameId: 0 });
 }
 export function transcriptionCues(value: unknown): Cue[] {
-  if (typeof value === "string") return parseCaptions(value);
+  if (typeof value === "string") {
+    try { return parseCaptions(value); }
+    catch {
+      // Parsers may embed private response fragments in their exception messages.
+      throw new Error("服务返回的字幕格式无效，请检查带时间戳的字幕数据。");
+    }
+  }
   const data = value as { segments?: unknown[] } | null;
   if (!Array.isArray(data?.segments)) throw new Error("服务未返回带时间戳的 segments 字幕。");
   const cues = normalizeCues(data.segments.flatMap(item => {
@@ -85,37 +104,68 @@ export async function serviceFetch(settings: TranscribeSettings, path: string, i
   return response;
 }
 
-export async function serviceKind(settings: TranscribeSettings, signal?: AbortSignal): Promise<"local" | "openai"> {
-  const read = async (path: string) => {
+export async function readServiceJson(response: Response, signal?: AbortSignal, requestSignal?: AbortSignal) {
+  try { return await response.json(); }
+  catch {
     signal?.throwIfAborted();
-    const request = new AbortController();
-    const cancel = () => request.abort();
-    signal?.addEventListener("abort", cancel, { once: true });
-    const timeout = setTimeout(cancel, 12000);
-    try { return await serviceFetch(settings, path, { signal: request.signal }).then(r => r.json()); }
-    finally { clearTimeout(timeout); signal?.removeEventListener("abort", cancel); }
-  };
+    if (requestSignal?.aborted) throw new Error("读取转写服务响应超时，请稍后重试。");
+    // Both service discovery and job responses can contain private text.
+    throw new Error("转写服务未返回有效 JSON，请检查服务状态后重试。");
+  }
+}
+
+async function serviceJson(settings: TranscribeSettings, path: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const request = new AbortController();
+  const cancel = () => request.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timeout = setTimeout(cancel, 12000);
+  try {
+    const response = await serviceFetch(settings, path, { signal: request.signal });
+    return await readServiceJson(response, signal, request.signal);
+  }
+  finally { clearTimeout(timeout); signal?.removeEventListener("abort", cancel); }
+}
+
+function modelIds(values: unknown): string[] {
+  return Array.isArray(values) ? [...new Set(values.filter((id): id is string => typeof id === "string" && !!id.trim()).map(id => id.trim()))] : [];
+}
+
+async function inspectService(settings: TranscribeSettings, signal?: AbortSignal): Promise<TranscribeModels> {
   // Only a positively identified Local Transcribe instance gets the jobs protocol.
-  const health = await read("/health").catch(error => {
+  const health = await serviceJson(settings, "/health", signal).catch(error => {
     if (signal?.aborted) throw error;
     return null;
   });
   if (signal?.aborted) throw new Error("转写已取消。");
   if (health?.service === "local-transcribe" && health.status === "ok") {
-    await read("/api/config");
-    return "local";
+    const config = await serviceJson(settings, "/api/config", signal);
+    return { kind: "local", models: modelIds(config?.models), defaultModel: typeof config?.default_model === "string" ? config.default_model : undefined };
   }
-  const models = await read("/v1/models");
-  if (!Array.isArray(models?.data)) throw new Error("地址未返回兼容的模型列表，请填写转写 API 的服务地址。");
-  if (!models.data.some((model: { id?: string } | null) => model?.id === "whisper-1"))
-    throw new Error("服务未提供 whisper-1 模型。请使用 Local Transcribe 或兼容 Whisper 的转写服务。");
-  return "openai";
+  // Model discovery is optional: transcription endpoints can work without a
+  // model-list route or permission to access it. The upload probe tests the API.
+  return { kind: "openai", models: [] };
+}
+
+export async function listTranscribeModels(settings: TranscribeSettings): Promise<TranscribeModels> {
+  const info = await inspectService(settings);
+  if (info.kind === "local") return info;
+  const response = await serviceJson(settings, "/v1/models");
+  return { ...info, models: modelIds(Array.isArray(response?.data) ? response.data.map((model: { id?: unknown } | null) => model?.id) : []) };
+}
+
+export async function serviceKind(settings: TranscribeSettings, signal?: AbortSignal): Promise<"local" | "openai"> {
+  const info = await inspectService(settings, signal);
+  const model = transcriptionModel(settings);
+  if (info.kind === "local" && info.models.length && model !== "whisper-1" && !info.models.includes(model))
+    throw new Error("此 Local Transcribe 服务不支持所填模型，请读取模型列表后重新选择。");
+  return info.kind;
 }
 
 export async function testTranscribeService(settings: TranscribeSettings) {
   const kind = await serviceKind(settings);
   const probe = new FormData();
-  probe.set("model", "whisper-1");
+  probe.set("model", transcriptionModel(settings));
   if (kind === "openai") {
     probe.set("response_format", "verbose_json");
     probe.append("timestamp_granularities[]", "segment");
@@ -125,11 +175,11 @@ export async function testTranscribeService(settings: TranscribeSettings) {
   const response = await serviceFetch(settings, kind === "local" ? "/api/jobs" : "/v1/audio/transcriptions",
     { method: "POST", body: probe }, [400, 422]);
   const body = await response.json().catch(() => null);
-  const missingFile = Array.isArray(body?.detail) && body.detail.some((error: { type?: string; loc?: unknown[] } | null) =>
+  const missingFile = Array.isArray(body?.detail) && body.detail.length > 0 && body.detail.every((error: { type?: string; loc?: unknown[] } | null) =>
     error?.type === "missing" && Array.isArray(error.loc) && error.loc.includes("file"));
   const compatibleMissingFile = response.status === 400 && typeof body?.error?.message === "string" &&
     /\bfile\b/i.test(body.error.message) && /required|missing|provide/i.test(body.error.message);
   if (!([400, 422].includes(response.status) && (missingFile || compatibleMissingFile)))
-    throw new Error("服务可连接，但未能验证音频上传接口。请检查 API 兼容性与服务日志。");
+    throw new Error("服务可连接，但未能验证音频上传接口。请检查模型 ID、时间戳格式与 API 兼容性。");
   return kind;
 }

@@ -5,6 +5,8 @@ body { margin: 0; }
 header { display: flex; align-items: center; gap: 12px; font-size: 21px; font-weight: 650; margin-bottom: 30px; }
 .brand-icon { display: grid; place-items: center; color: #70547f; background: #ebe4f0; border-radius: 12px; width: 46px; height: 46px; }
 section { background: white; border: 1px solid #e6e0e9; border-radius: 18px; padding: 34px; box-shadow: 0 6px 25px #31253905; }
+section + section { margin-top: 24px; }
+h2 { font-size: 24px; line-height: 1.5; margin: 0 0 12px; letter-spacing: -.5px; }
 .eyebrow { color: #70547f; font-size: 13px; font-weight: 600; margin: 0 0 12px; }
 h1 { font-size: 24px; line-height: 1.5; margin: 0 0 12px; letter-spacing: -.5px; }
 .intro { font-size: 14px; color: #5e5667; line-height: 1.9; margin: 0 0 28px; }
@@ -26,5 +28,5 @@ button:disabled, fieldset:disabled button { cursor: wait; opacity: .65; }
 footer { color: #6b6174; font-size: 12px; line-height: 1.8; text-align: center; margin: 20px 10px; }
 .spin { margin-top: 16px; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (max-width: 480px) { .options-page { margin: 24px auto; padding: 0 16px; } section { padding: 24px 20px; } h1 { font-size: 21px; } .options-actions button { flex: 1; } }
+@media (max-width: 480px) { .options-page { margin: 24px auto; padding: 0 16px; } section { padding: 24px 20px; } h1, h2 { font-size: 21px; } .options-actions button { flex: 1; } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

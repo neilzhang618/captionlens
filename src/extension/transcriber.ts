@@ -1,18 +1,23 @@
+import "./summarizer";
 import type { VideoSource } from "../types";
 import type { AudioReply, AudioRequest } from "./audio";
 import { getTranscription, putTranscription } from "../lib/transcribe-db";
-import { ServiceRequestError, serviceFetch, serviceKind, transcriptionCues, transcriptionKey, type Transcription, type TranscribeSettings } from "../lib/transcribe";
+import { findCachedLocalJob, proofreadLocalJob, type LocalJob } from "../lib/local-proofreading";
+import { ServiceRequestError, readServiceJson, serviceFetch, serviceKind, transcriptionCues, transcriptionKey, transcriptionModel, type Transcription, type TranscribeSettings } from "../lib/transcribe";
 
 type Task = {
   record: Transcription;
   settings: TranscribeSettings;
   controller: AbortController;
   done: Promise<void>;
+  cached?: Transcription;
 };
 const running = new Map<string, Task>();
-const starting = new Map<string, Promise<Transcription>>();
+// Keep terminal replies available when IndexedDB cannot replace a running snapshot.
+const unsavedRecords = new Map<string, Transcription>();
+const starting = new Map<string, { promise: Promise<Transcription>; settings: TranscribeSettings; regenerate: boolean; refresh: boolean }>();
 const changedMessage = "转写服务设置已变更，旧任务已停止。请使用当前设置重试转写。";
-const sameSettings = (a: TranscribeSettings, b: TranscribeSettings) => a.url === b.url && a.apiKey === b.apiKey;
+const sameSettings = (a: TranscribeSettings, b: TranscribeSettings) => a.url === b.url && a.apiKey === b.apiKey && transcriptionModel(a) === transcriptionModel(b);
 function cancel(task: Task) { task.controller.abort(new Error(changedMessage)); }
 
 function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -71,7 +76,7 @@ async function verifySettings(task: Task) {
   const signal = task.controller.signal;
   signal.throwIfAborted();
   const reply = await abortable(chrome.runtime.sendMessage({ type: "transcribeSettings" }), signal);
-  if (!reply?.ok) throw new Error("无法核验当前转写设置，请重新读取字幕。");
+  if (!reply?.ok) throw new Error(reply?.error || "无法核验当前转写设置，请重新读取字幕。");
   if (!sameSettings(task.settings, reply.data)) cancel(task);
   signal.throwIfAborted();
 }
@@ -84,7 +89,8 @@ async function requestJson(task: Task, path: string, init: RequestInit = {}, tim
   signal.addEventListener("abort", aborted, { once: true });
   const timeout = setTimeout(() => request.abort(), timeoutMs);
   try {
-    return await abortable(serviceFetch(task.settings, path, { ...init, signal: request.signal }).then(response => response.json()), signal);
+    const response = await abortable(serviceFetch(task.settings, path, { ...init, signal: request.signal }), signal);
+    return await abortable(readServiceJson(response, signal, request.signal), signal);
   } finally {
     clearTimeout(timeout);
     signal.removeEventListener("abort", aborted);
@@ -92,7 +98,8 @@ async function requestJson(task: Task, path: string, init: RequestInit = {}, tim
 }
 
 async function run(source: VideoSource, task: Task) {
-  const { record, settings, controller } = task;
+  const { settings, controller } = task;
+  let record = task.record;
   const signal = controller.signal;
   const update = async (message: string) => {
     signal.throwIfAborted();
@@ -105,13 +112,28 @@ async function run(source: VideoSource, task: Task) {
   try {
     await verifySettings(task);
     let result: unknown;
-    if (!record.remoteJobId) {
+    let localJob: LocalJob | undefined;
+    if (task.cached) {
+      const cached = await findCachedLocalJob(task.cached, (path, init) => requestJson(task, path, init, 5000));
+      signal.throwIfAborted();
+      if (!cached) {
+        Object.assign(record, task.cached);
+        record.refreshingCache = false;
+        await update(record.message);
+        return;
+      }
+      record.localJobId = cached.id;
+      record.protocol = "local";
+      localJob = cached.job;
+      result = localJob.result;
+    } else if (!record.remoteJobId) {
       const kind = await abortable(serviceKind(settings, signal), signal);
+      record.protocol = kind;
       await update("正在下载视频音频…");
       const blob = await download(source, signal);
       const body = new FormData();
       body.set("file", blob, blob.type.includes("webm") ? "audio.webm" : "audio.mp4");
-      body.set("model", "whisper-1");
+      body.set("model", transcriptionModel(settings));
       await update("正在上传音频并转写…");
       // A settings event can be missed while this document is starting. Never
       // submit the downloaded audio until the background confirms the current settings.
@@ -150,7 +172,12 @@ async function run(source: VideoSource, task: Task) {
         signal.throwIfAborted();
         if (job.status === "completed") {
           // A terminal result cannot improve by repeatedly querying the same ID.
+          const completedId = record.remoteJobId;
           record.remoteJobId = undefined;
+          transcriptionCues(job.result);
+          record.localJobId = completedId;
+          record.protocol = "local";
+          localJob = job;
           result = job.result;
           completed = true;
           break;
@@ -167,60 +194,118 @@ async function run(source: VideoSource, task: Task) {
       if (!completed) throw new Error("转写等待超时。点击重试可继续查询原任务，不会重复上传。");
     }
     signal.throwIfAborted();
-    record.cues = transcriptionCues(result);
-    if (!record.cues.length) throw new Error("未识别出语音字幕。可导入字幕，或手动重试。");
+    record.originalCues = transcriptionCues(result);
+    // Sync progress may be persisted and resumed after a browser restart.
+    // Keep the last successful version until its replacement is available.
+    if (!task.cached) {
+      record.cues = record.originalCues;
+      record.version = "original";
+    }
+    record.proofreadingError = undefined;
+    if (localJob && record.localJobId) {
+      await update("转写完成，正在检查 AI 校对…");
+      try {
+        await proofreadLocalJob(record.localJobId, localJob, record, {
+          request: (path, init) => requestJson(task, path, init), update,
+          verify: () => verifySettings(task), wait: () => wait(2000, signal), signal,
+        });
+      } catch (error) {
+        signal.throwIfAborted();
+        record.proofreadingError = error instanceof Error ? error.message : "AI 校对失败，已保留原始转写。";
+        if (task.cached?.version === "proofread") {
+          record.cues = task.cached.cues;
+          record.version = "proofread";
+        }
+      }
+    }
+    await verifySettings(task);
     record.status = "ready";
-    record.message = "已使用转写字幕（已缓存）";
+    record.refreshingCache = false;
+    record.message = record.version === "proofread" ? "已使用 AI 校对字幕（已缓存）" : "已使用原始转写字幕（已缓存）";
     record.remoteJobId = undefined;
     await update(record.message);
   } catch (error) {
     if (running.get(record.key) === task) {
+      if (task.cached) {
+        const proofreadingAttempted = record.proofreadingAttempted || task.cached.proofreadingAttempted;
+        // Replace the snapshot entirely: Object.assign leaves newly added large fields behind.
+        record = { ...task.cached, localJobId: record.localJobId ?? task.cached.localJobId,
+          proofreadingAttempted, refreshingCache: false,
+          proofreadingError: "暂时无法同步 AI 校对结果，当前显示已缓存字幕。" };
+        task.record = record;
+        await saveTerminal(record);
+        return;
+      }
       record.status = "error";
-      record.cues = undefined;
+      // Keep the last successful transcript available if regeneration fails.
       record.message = signal.aborted ? changedMessage : error instanceof Error ? error.message : "转写失败，请手动重试。";
       record.updatedAt = Date.now();
-      await putTranscription(record).catch(() => {});
+      await saveTerminal(record);
     }
   } finally {
     if (running.get(record.key) === task) running.delete(record.key);
   }
 }
 
-async function ensure(source: VideoSource, settings: TranscribeSettings, retry = false): Promise<Transcription> {
+async function saveTerminal(record: Transcription) {
+  try {
+    await putTranscription(record);
+    unsavedRecords.delete(record.key);
+  } catch {
+    record.proofreadingError = "字幕缓存保存失败，已暂时保留字幕。请释放存储空间后重新打开字幕栏。";
+    unsavedRecords.set(record.key, record);
+  }
+}
+
+async function ensure(source: VideoSource, settings: TranscribeSettings, retry = false, regenerate = false, refresh = false): Promise<Transcription> {
   const key = transcriptionKey(source);
   const active = running.get(key);
   if (active) {
-    if (!active.controller.signal.aborted && sameSettings(active.settings, settings)) return active.record;
+    if (!active.controller.signal.aborted && sameSettings(active.settings, settings) && !(regenerate && active.cached)) return active.record;
     cancel(active);
     // Serialize the old final write before a replacement task can own this key.
     await active.done;
-    return ensure(source, settings, retry);
+    return ensure(source, settings, retry, regenerate, refresh);
   }
   const existingStart = starting.get(key);
   if (existingStart) {
-    await existingStart;
-    return ensure(source, settings, retry);
+    await existingStart.promise;
+    // Concurrent confirmations share a regeneration even if it completes
+    // before this waiter resumes. A normal cache read must not consume one.
+    const joined = existingStart.regenerate && sameSettings(existingStart.settings, settings);
+    const refreshed = (existingStart.refresh || existingStart.regenerate) && sameSettings(existingStart.settings, settings);
+    return ensure(source, settings, retry, regenerate && !joined, refresh && !refreshed);
   }
   const start = (async () => {
-    const saved = await getTranscription(key);
-    if (saved?.status === "ready") return saved;
-    if (!settings.url) return { key, status: "disabled" as const, updatedAt: Date.now(), message: "未找到网页字幕。可配置转写服务，或导入字幕文件。" };
-    if (saved?.status === "error" && !retry) return saved;
-    if (saved?.status === "running" && (!saved.remoteJobId || saved.endpoint !== settings.url) && !retry) {
+    let saved = unsavedRecords.get(key) ?? await getTranscription(key);
+    if (saved?.status === "running" && saved.refreshingCache && saved.cues?.length) {
+      saved = { ...saved, status: "ready", refreshingCache: false, message: "已使用缓存字幕" };
+      refresh = true;
+    }
+    const cached = saved?.status === "ready" && !regenerate ? saved : undefined;
+    if (cached && (!refresh || !settings.url || cached.endpoint !== settings.url || cached.protocol === "openai")) return cached;
+    if (!regenerate && saved?.status === "error" && saved.cues?.length && !retry) return saved;
+    if (!settings.url) return { key, status: "disabled" as const, updatedAt: Date.now(), message: regenerate ? "请先配置转写服务，再重新生成字幕。" : "未找到网页字幕。可配置转写服务，或导入字幕文件。" };
+    if (saved?.status === "error" && !retry && !regenerate) return saved;
+    const sameJobSettings = saved?.endpoint === settings.url && transcriptionModel(saved) === transcriptionModel(settings);
+    if (saved?.status === "running" && ((!saved.remoteJobId && !saved.localJobId) || !sameJobSettings) && !retry && !regenerate) {
       const interrupted: Transcription = { ...saved, status: "error", message: "上次转写已中断或服务设置已变更。请检查服务中的任务后手动重试。" };
       await putTranscription(interrupted);
       return interrupted;
     }
-    const record: Transcription = { key, status: "running", message: "正在连接转写服务…", updatedAt: Date.now(), endpoint: settings.url,
-      remoteJobId: saved?.endpoint === settings.url ? saved.remoteJobId : undefined };
+    const remoteJobId = !cached && sameJobSettings && !regenerate ? saved?.remoteJobId ?? saved?.localJobId : undefined;
+    const record: Transcription = { ...cached, key, status: "running", message: cached ? "正在同步 AI 校对结果…" : "正在连接转写服务…", updatedAt: Date.now(), endpoint: settings.url,
+      model: cached?.model ?? transcriptionModel(settings), cues: saved?.cues, refreshingCache: !!cached,
+      proofreadingAttempted: !regenerate && (cached || remoteJobId) ? saved?.proofreadingAttempted : undefined, remoteJobId };
     await putTranscription(record);
-    const task: Task = { record, settings: { ...settings }, controller: new AbortController(), done: Promise.resolve() };
+    unsavedRecords.delete(key);
+    const task: Task = { record, settings: { ...settings }, controller: new AbortController(), done: Promise.resolve(), cached };
     running.set(key, task);
     task.done = run(source, task);
     return record;
   })();
-  starting.set(key, start);
-  try { return await start; } finally { if (starting.get(key) === start) starting.delete(key); }
+  starting.set(key, { promise: start, settings: { ...settings }, regenerate, refresh });
+  try { return await start; } finally { if (starting.get(key)?.promise === start) starting.delete(key); }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
@@ -230,7 +315,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     respond({ ok: true });
     return false;
   }
-  ensure(message.source, message.settings, message.retry)
+  ensure(message.source, message.settings, message.retry, message.regenerate, message.refresh)
     .then(data => respond({ ok: true, data }))
     .catch(() => respond({ ok: false, error: "无法读取或保存转写缓存，请检查存储空间。" }));
   return true;

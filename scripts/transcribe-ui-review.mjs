@@ -37,7 +37,10 @@ const server = createServer(async (req, res) => {
     submissions++;
     return rejectUpload ? json({}, 503) : json({ id: "review-job" }, 202);
   }
-  if (req.url === "/api/jobs/review-job") return json({ status: "completed", result: { segments: [{ start: 0, end: 3, text: "重试后的转写字幕" }] } });
+  if (req.url === "/api/jobs/review-job") {
+    const result = { segments: [{ start: 0, end: 3, text: "重试后的转写字幕" }] };
+    return json({ status: "completed", result, proofreading: { status: "completed", result } });
+  }
   return json({}, 404);
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

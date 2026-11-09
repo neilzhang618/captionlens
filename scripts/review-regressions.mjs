@@ -459,7 +459,7 @@ try {
       await follow.click();
       await until(centered);
       assert.match(await host.locator(".play-time").innerText(), /^\d{2}:\d{2} \/ 01:24$/);
-      await host.getByRole("button", {name:/学习笔记/}).click();
+      await host.getByRole("button", {name:"笔记",exact:true}).click();
       await a.locator("video").evaluate(video => {video.currentTime=14;});
       await until(async () => (await host.locator(".play-time").innerText()).startsWith("00:14 /"));
       await returnToCaptions(host);
@@ -467,7 +467,7 @@ try {
       await follow.click();
       await list.evaluate(list => {list.scrollTop=500;});
       const savedTop = await list.evaluate(list => list.scrollTop);
-      await host.getByRole("button", {name:/学习笔记/}).click();
+      await host.getByRole("button", {name:"笔记",exact:true}).click();
       assert.equal(await returnToCaptions(host),savedTop,"Locked position must survive switching to notes and back");
       await follow.click();
       await seek(0);
@@ -520,7 +520,7 @@ try {
     await panelA.getByRole("button", {name:"取消收藏第 1 句",exact:true}).waitFor();
     await clickCueAction(panelA,"收藏第 2 句");
     await hostA.getByRole("button", {name:"取消收藏第 2 句",exact:true}).waitFor();
-    await hostA.getByRole("button", {name:/学习笔记/}).click();
+    await hostA.getByRole("button", {name:"笔记",exact:true}).click();
     await Promise.all([
       hostA.getByRole("textbox", {name:"笔记 1",exact:true}).fill("keep this edit"),
       clickCueAction(panelA,"收藏第 3 句"),
@@ -529,11 +529,11 @@ try {
       const record = await worker.evaluate(key => chrome.storage.local.get(key).then(saved => saved[key]), keyA);
       return record.items.length === 3 && record.items[0].note === "keep this edit";
     });
-    await panelA.getByRole("button", {name:/学习笔记/}).click();
+    await panelA.getByRole("button", {name:"笔记",exact:true}).click();
     await until(async () => await panelA.getByRole("textbox", {name:"笔记 1",exact:true}).inputValue() === "keep this edit");
     assert.equal(await hostA.getByRole("textbox", {name:/笔记 \d/}).count(), 3);
-    await hostA.getByRole("button", {name:/^字幕\s*\d+$/}).click();
-    await panelA.getByRole("button", {name:/^字幕\s*\d+$/}).click();
+    await hostA.getByRole("button", {name:"字幕",exact:true}).click();
+    await panelA.getByRole("button", {name:"字幕",exact:true}).click();
   });
   await test("换入口不丢笔记，旧键自动迁移且不同分 P 隔离", async () => {
     await a.goto("https://www.bilibili.com/video/BVreviewA/");
@@ -541,11 +541,11 @@ try {
     const legacy = "bookmarks:https://www.bilibili.com/video/BVlegacy/?spm_id_from=old#0:0";
     await worker.evaluate(key => chrome.storage.local.set({[key]:[{start:0,text:"BVlegacy caption 0",note:"legacy note"}]}), legacy);
     const page = await videoPage("BVlegacy");
-    await page.getByRole("button", {name:/学习笔记/}).click();
+    await page.getByRole("button", {name:"笔记",exact:true}).click();
     assert.equal(await page.getByRole("textbox", {name:"笔记 1",exact:true}).inputValue(), "legacy note");
     await page.goto("https://www.bilibili.com/video/BVlegacy/?p=2");
     await until(async () => await page.locator("#captionlens-embedded .cue").count() === 40);
-    await page.getByRole("button", {name:/学习笔记/}).click();
+    await page.getByRole("button", {name:"笔记",exact:true}).click();
     assert.equal(await page.locator(".note").count(), 0);
     assert((await worker.evaluate(key => chrome.storage.local.get(key), legacy))[legacy]);
     await page.close();
@@ -630,11 +630,11 @@ try {
     await page.locator("video").evaluate(video => {video.pause();video.currentTime=60;});
     await until(async () => await host.locator(".cue.active").getAttribute("data-index") === "500");
     await until(async () => await list.evaluate(list => list.scrollTop) > 10000);
-    await host.getByRole("button", {name:/学习笔记/}).click();
+    await host.getByRole("button", {name:"笔记",exact:true}).click();
     assert(await returnToCaptions(host) > 10000);
     await host.getByRole("button", {name:/自动跟随字幕/}).click();
     await list.evaluate(list => {list.scrollTop=7500;});
-    await host.getByRole("button", {name:/学习笔记/}).click();
+    await host.getByRole("button", {name:"笔记",exact:true}).click();
     assert.equal(await returnToCaptions(host),7500);
     await page.screenshot({path:resolve(output,"reading-layout.png"),fullPage:true});
     await page.close();

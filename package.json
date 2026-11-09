@@ -9,6 +9,8 @@
     "test": "vitest run",
     "test:e2e": "node scripts/e2e.mjs && node scripts/review-regressions.mjs",
     "test:transcribe": "node scripts/transcribe-e2e.mjs && node scripts/transcribe-ui-review.mjs && node scripts/transcribe-selector-review.mjs",
+    "test:proofreading": "node scripts/proofreading-e2e.mjs",
+    "test:summary": "node scripts/summary-e2e.mjs && node scripts/summary-ui-review.mjs",
     "package": "pnpm build && python3 scripts/package.py",
     "test:a11y": "pnpm build && node scripts/a11y.mjs"
   },

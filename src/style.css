@@ -477,14 +477,6 @@ h1 > span {
   border-bottom-color: #9c7caf !important;
   font-weight: 550;
 }
-.panel-tabs > button > span {
-  font-size: 8px;
-  background: #f5f1f7;
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-weight: 400;
-  color: #ac9db6;
-}
 .panel-tabs-actions {
   display: flex;
   gap: 4px;
@@ -493,6 +485,25 @@ h1 > span {
   align-items: center;
   min-height: 36px;
 }
+.summary-panel { padding: 18px 20px; overflow-wrap: anywhere; }
+.summary-toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.summary-empty { padding: 34px 0 20px; }
+.summary-heading { margin: 22px 0 10px; font-size: 15px; color: #442566; }
+.summary-overview, .summary-detail { font-size: max(16px, calc(var(--caption-size) - 2px)); line-height: 1.65; white-space: pre-wrap; }
+.summary-overview { color: #303844; margin: 0; }
+.summary-meta, .summary-disclosure { font-size: 12px; line-height: 1.7; color: #616b79; }
+.summary-meta { margin: 16px 0 0; }
+.summary-disclosure { margin: 24px 0 0; }
+.summary-points { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.summary-point { display: block; width: 100%; text-align: left; padding: 13px; border: 1px solid #e6dfec; border-radius: 10px; background: #faf8fc; color: #303844; }
+.summary-point:hover:not(:disabled) { background: #f0e9f6; border-color: #b19cc2; }
+.summary-point-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 7px 10px; margin-bottom: 7px; }
+.summary-point-top strong { font-size: 15px; color: #442566; }
+.summary-time { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-variant-numeric: tabular-nums; color: #624080; }
+.summary-detail { display: block; }
+.summary-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: #624080; font-size: 14px; }
+.summary-status:not(:empty) { margin-top: 20px; }
+.summary-error { font-size: 14px; color: #a52e42; line-height: 1.7; margin: 16px 0; }
 .panel-tabs-actions .icon-button[aria-expanded="true"] {
   color: #50306f;
   background: #f0e9f6;
@@ -1202,7 +1213,6 @@ mark {
 }
 .panel-tabs > button:not(.icon-button) { font-size: 14px; color: #526073; }
 .panel-tabs > button.selected { color: #50306f !important; }
-.panel-tabs > button > span { font-size: 12px; color: #526073; }
 .search input, .tools select, .pill, .dropdown button,
 .play-time, .speed, .follow, .mode-button { font-size: 13px; color: #46505e; }
 .search { height: 38px; }

@@ -117,7 +117,7 @@ async function exercise(page, host, selector, label) {
   const pause = host.getByRole("button", {name:"暂停",exact:true});
   if (await pause.count()) await pause.click();
 
-  const notes = host.getByRole("button", {name:/学习笔记/});
+  const notes = host.getByRole("button", {name:"笔记",exact:true});
   await notes.click();
   assert.equal(await notes.getAttribute("aria-pressed"), "true");
   await audit(page, label + " / 空白笔记", selector);
@@ -127,7 +127,7 @@ async function exercise(page, host, selector, label) {
   await focused(host.getByRole("region", {name:"学习笔记列表",exact:true}));
   await audit(page, label + " / 无笔记", selector);
 
-  await host.getByRole("button", {name:/^字幕\s*\d/}).click();
+  await host.getByRole("button", {name:"字幕",exact:true}).click();
   await host.locator('input[aria-label="导入字幕文件"]').setInputFiles({name:"invalid.srt",mimeType:"text/plain",buffer:Buffer.from("Not a subtitle")});
   await host.getByRole("alert").waitFor();
   await audit(page, label + " / 错误提示", selector);

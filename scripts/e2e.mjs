@@ -182,19 +182,19 @@ try {
   });
   await test("收藏、笔记输入与刷新持久化", async () => {
     await clickCueAction(page, "收藏第 7 句");
-    await page.getByRole("button", { name: "学习笔记", exact: false }).click();
+    await page.getByRole("button", { name: "笔记", exact: true }).click();
     await page
       .getByRole("textbox", { name: "笔记 1", exact: true })
       .fill("先开始，再完善。");
     await page.reload();
-    await page.getByRole("button", { name: "学习笔记", exact: false }).click();
+    await page.getByRole("button", { name: "笔记", exact: true }).click();
     await until(
       async () =>
         (await page
           .getByRole("textbox", { name: "笔记 1", exact: true })
           .inputValue()) === "先开始，再完善。",
     );
-    await page.getByRole("button", { name: /^字幕\s*14$/ }).click();
+    await page.getByRole("button", { name: "字幕", exact: true }).click();
   });
   await test("SRT 导出包含双语与有效时间戳", async () => {
     await page.getByRole("button", { name: "字幕与译文设置", exact: true }).click();

@@ -20,15 +20,21 @@ await writeFile(resolve(extension, "manifest.json"), JSON.stringify(manifest));
 const results = [];
 let submissions = 0, polls = 0, finish = false, remote = false, fail = false;
 let requiresKey = true, rejectOrigin = false;
+let modelListAvailable = true, modelListReads = 0;
+let localFirstLine = "自动转写第一句";
 const uploadOrigins = [];
+const uploadModels = [];
 const audio = Buffer.alloc(1024 * 1024 + 19, 42);
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   const json = (body, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
   if (requiresKey && req.headers.authorization !== "Bearer test-key") return json({}, 401);
   if (url.pathname === "/health") return json(remote ? {} : { service: "local-transcribe", status: "ok" }, remote ? 404 : 200);
-  if (url.pathname === "/api/config") return json({ default_model: "base" });
-  if (url.pathname === "/v1/models") return json({ data: [{ id: "whisper-1" }] });
+  if (url.pathname === "/api/config") return json({ default_model: "base", models: ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"] });
+  if (url.pathname === "/v1/models") {
+    modelListReads++;
+    return modelListAvailable ? json({ data: [{ id: "custom-transcriber" }, { id: "chat-model" }] }) : json({}, 404);
+  }
   if (req.method === "POST") {
     uploadOrigins.push(req.headers.origin);
     if (rejectOrigin && req.headers.origin) return json({ detail: "Origin is not allowed. Configure --allow-origin." }, 403);
@@ -37,6 +43,7 @@ const server = createServer(async (req, res) => {
     if (!body.includes('name="model"')) return json({ detail: [{ type: "missing", loc: ["body", "model"] }] }, 422);
     if (!body.includes('filename="')) return json({ detail: [{ type: "missing", loc: ["body", "file"] }] }, 422);
     submissions++;
+    uploadModels.push(body.toString().match(/name="model"\r\n\r\n([^\r\n]+)/)?.[1]);
     assert(body.includes(audio), "Upload must contain the entire audio, including the final chunk");
     assert(!body.includes("test-key"), "API keys never go into multipart file content");
     if (url.pathname === "/api/jobs") return json({ id: "job-" + submissions }, 202);
@@ -48,7 +55,7 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith("/api/jobs/")) {
     polls++;
     return json({ status: fail ? "failed" : finish ? "completed" : "transcribing", progress: 35,
-      result: finish ? { segments: [{ start: 0, end: 2, text: "自动转写第一句" }, { start: 3, end: 5, text: "自动转写第二句" }] } : null });
+      result: finish ? { segments: [{ start: 0, end: 2, text: localFirstLine }, { start: 3, end: 5, text: "自动转写第二句" }] } : null });
   }
   json({}, 404);
 });
@@ -61,6 +68,16 @@ async function until(fn, timeout = 20000) {
   throw new Error("Condition timed out");
 }
 async function test(name, fn) { await fn(); results.push(name); console.log("PASS " + name); }
+async function confirmRefresh(page, accept) {
+  const pending = page.waitForEvent("dialog");
+  const click = page.getByRole("button", { name: "重新读取字幕", exact: true }).click();
+  const dialog = await pending;
+  assert.equal(dialog.type(), "confirm");
+  assert(dialog.message().includes("当前配置的转写服务和模型"));
+  assert(dialog.message().includes("重新上传音频并调用 API"));
+  if (accept) await dialog.accept(); else await dialog.dismiss();
+  await click;
+}
 try {
   context = await chromium.launchPersistentContext(profile, { channel: "chromium", headless: true,
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--enable-unsafe-extension-debugging"] });
@@ -78,10 +95,10 @@ try {
     const before = await worker.evaluate(() => chrome.permissions.getAll());
     assert(!before.origins.includes("https://*/*"));
     await options.getByLabel("转写服务地址", { exact: true }).fill(endpoint);
-    await options.getByLabel("API key", { exact: false }).fill("wrong");
+    await options.locator("#service-key").fill("wrong");
     await options.getByRole("button", { name: "测试连接" }).click();
     await options.getByRole("alert").filter({ hasText: "API key" }).waitFor();
-    await options.getByLabel("API key", { exact: false }).fill("test-key");
+    await options.locator("#service-key").fill("test-key");
     await options.getByRole("button", { name: "测试连接" }).click();
     await options.getByRole("status").filter({ hasText: "连接成功" }).waitFor();
     assert.equal(submissions, 0, "Test must not start transcription");
@@ -89,19 +106,38 @@ try {
     await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
     await options.reload();
     await until(async () => await options.getByLabel("转写服务地址", { exact: true }).inputValue() === endpoint);
-    assert.equal(await options.getByLabel("API key", { exact: false }).inputValue(), "test-key");
+    assert.equal(await options.locator("#service-key").inputValue(), "test-key");
     const permissions = await worker.evaluate(() => chrome.permissions.getAll());
     assert(permissions.origins.includes("http://127.0.0.1/*"));
     assert(!permissions.origins.includes("http://*/*") && !permissions.origins.includes("https://*/*"));
   });
+  await test("旧设置模型留空，读取服务模型与默认值、选择 large-v3 并持久保存", async () => {
+    await worker.evaluate(url => chrome.storage.local.set({ "transcribeSettings:v1": { url, apiKey: "test-key" } }), endpoint);
+    await options.reload();
+    await until(async () => await options.locator("#service-key").inputValue() === "test-key");
+    assert.equal(await options.locator("#service-model").inputValue(), "");
+    await options.getByRole("button", { name: "读取转写模型", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已读取 6 个模型" }).waitFor();
+    assert.deepEqual(await options.locator("#transcribe-models option").evaluateAll(items => items.map(item => item.value)), ["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"]);
+    assert((await options.locator("#model-default").innerText()).includes("默认模型：base"));
+    assert.equal(await options.locator("#service-model").inputValue(), "", "Reading models must not change the selection");
+    await options.locator("#service-model").fill("large-v3");
+    await options.getByRole("button", { name: "测试连接", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "连接成功" }).waitFor();
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    await options.reload();
+    await until(async () => await options.locator("#service-model").inputValue() === "large-v3");
+    assert.equal(submissions, 0);
+  });
   await test("无 key 服务的真实 POST Origin 被拒绝时测试失败，授权后无 key 上传检查成功", async () => {
     requiresKey = false;
     rejectOrigin = true;
-    await options.getByLabel("API key", { exact: false }).fill("");
+    await options.locator("#service-key").fill("");
     await options.getByRole("button", { name: "测试连接" }).click();
     await options.getByRole("alert").filter({ hasText: "Origin" }).waitFor();
     assert((await options.getByRole("alert").innerText()).includes("--allow-origin chrome-extension://" + id));
-    assert(!await options.locator('[role="status"]').textContent());
+    assert(!await options.locator('section[aria-labelledby="settings-title"] [role="status"]').textContent());
     assert.equal(submissions, 0);
     assert.equal(uploadOrigins.at(-1), "chrome-extension://" + id);
     rejectOrigin = false;
@@ -135,6 +171,7 @@ try {
     page = await video("BVtranscribe");
     await until(() => submissions === 1 && polls > 0);
     await page.getByText("正在转写音频… 35%", { exact: true }).last().waitFor();
+    assert.equal(uploadModels[0], "large-v3");
   });
   await test("转写中刷新与多个面板共享同一任务", async () => {
     await page.reload();
@@ -170,14 +207,29 @@ try {
     assert.equal(submissions, 3);
     await part.close();
   });
-  await test("兼容服务使用 verbose_json 并缓存带时间戳结果", async () => {
+  await test("兼容服务模型列表可选：读取后可手填，列表不可用也能测试、保存并实际转写", async () => {
     remote = true;
+    await options.getByRole("button", { name: "读取转写模型", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已读取 2 个模型" }).waitFor();
+    assert.deepEqual(await options.locator("#transcribe-models option").evaluateAll(items => items.map(item => item.value)), ["custom-transcriber", "chat-model"]);
+    modelListAvailable = false;
+    await options.getByRole("button", { name: "读取转写模型", exact: true }).click();
+    await options.getByRole("alert").filter({ hasText: "仍可按服务文档手动填写" }).waitFor();
+    assert.equal(await options.locator("#transcribe-models option").count(), 0);
+    const reads = modelListReads;
+    await options.locator("#service-model").fill("custom-transcriber");
+    await options.getByRole("button", { name: "测试连接", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "连接成功" }).waitFor();
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
     const other = await video("BVremote");
     await until(async () => await other.locator("#captionlens-embedded .cue").count() === 1);
     await other.getByRole("button", { name: "远程转写字幕", exact: true }).waitFor();
     await other.reload();
     await until(async () => await other.locator("#captionlens-embedded .cue").count() === 1);
     assert.equal(submissions, 4);
+    assert.equal(uploadModels.at(-1), "custom-transcriber");
+    assert.equal(modelListReads, reads, "Transcription and its probe must not require model discovery");
     await other.close();
   });
   await test("清空地址关闭新转写，已缓存字幕仍然可读", async () => {
@@ -194,6 +246,78 @@ try {
     assert.equal(await paragraph.locator(".file-formats").evaluate(el => getComputedStyle(el).whiteSpace), "nowrap");
     assert.equal(await paragraph.evaluate(el => getComputedStyle(el).maxWidth), "100%");
     await unconfigured.close();
+  });
+  await test("取消重新转写不提交；服务关闭时确认也保留原字幕", async () => {
+    const before = submissions;
+    await confirmRefresh(page, false);
+    assert.equal(submissions, before);
+    assert.equal(await page.locator("#captionlens-embedded .cue-text").first().innerText(), "自动转写第一句");
+    await confirmRefresh(page, true);
+    await page.getByRole("alert").filter({ hasText: "请先配置转写服务" }).waitFor();
+    assert.equal(submissions, before);
+    assert.equal(await page.locator("#captionlens-embedded .cue-text").first().innerText(), "自动转写第一句");
+    await page.reload();
+    await until(async () => await page.locator("#captionlens-embedded .cue").count() === 2);
+    assert.equal(submissions, before);
+  });
+  await test("页面内确认重新读取后使用当前模型重新上传，成功替换缓存", async () => {
+    remote = false; finish = false;
+    localFirstLine = "使用 base 重新生成的字幕";
+    await options.locator("#service-url").fill(endpoint);
+    await options.locator("#service-model").fill("base");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    const before = submissions;
+    await confirmRefresh(page, true);
+    await until(() => submissions === before + 1);
+    assert.equal(uploadModels.at(-1), "base");
+    await page.getByText("正在转写音频… 35%", { exact: true }).last().waitFor();
+    assert.equal(await page.locator("#captionlens-embedded .cue-text").first().innerText(), "自动转写第一句");
+    finish = true;
+    await until(async () => await page.locator("#captionlens-embedded .cue-text").first().innerText() === localFirstLine);
+    await page.reload();
+    await until(async () => await page.locator("#captionlens-embedded .cue-text").first().innerText() === localFirstLine);
+    assert.equal(submissions, before + 1);
+  });
+  let sidebar;
+  await test("侧栏重新转写失败保留字幕和译文，刷新仍可读旧缓存，明确重试才再提交", async () => {
+    const tabId = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url)?.id, page.url());
+    assert(tabId);
+    sidebar = await context.newPage();
+    await sidebar.goto("chrome-extension://" + id + "/sidepanel.html?tabId=" + tabId);
+    await until(async () => await sidebar.locator(".cue-text").first().innerText() === localFirstLine);
+    await sidebar.getByLabel("导入译文文件", { exact: true }).setInputFiles({ name: "translation.vtt", mimeType: "text/vtt",
+      buffer: Buffer.from("WEBVTT\n\n00:00.000 --> 00:02.000\nSaved translation\n") });
+    const before = submissions;
+    fail = true;
+    await confirmRefresh(sidebar, true);
+    await sidebar.getByRole("alert").filter({ hasText: "已保留上次字幕" }).waitFor();
+    assert.equal(submissions, before + 1);
+    assert.equal(await sidebar.locator(".cue-text").first().innerText(), localFirstLine);
+    assert.equal(await sidebar.locator(".translation").first().innerText(), "Saved translation");
+    await sidebar.reload();
+    await sidebar.getByRole("alert").filter({ hasText: "已保留上次字幕" }).waitFor();
+    assert.equal(await sidebar.locator(".cue-text").first().innerText(), localFirstLine);
+    assert.equal(submissions, before + 1);
+    fail = false;
+    localFirstLine = "重试生成的新字幕";
+    await sidebar.getByRole("button", { name: "重试转写", exact: true }).click();
+    await until(async () => await sidebar.locator(".cue-text").first().innerText() === localFirstLine);
+    assert.equal(submissions, before + 2);
+  });
+  await test("侧栏确认重新读取也可调用兼容 API，取消时保留字幕", async () => {
+    const before = submissions;
+    await confirmRefresh(sidebar, false);
+    assert.equal(submissions, before);
+    remote = true;
+    await options.locator("#service-model").fill("custom-transcriber");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    await confirmRefresh(sidebar, true);
+    await until(async () => await sidebar.locator(".cue-text").first().innerText() === "远程转写字幕");
+    assert.equal(submissions, before + 1);
+    assert.equal(uploadModels.at(-1), "custom-transcriber");
+    await sidebar.close();
   });
   await test("设置页桌面与窄屏通过 WCAG A/AA 检查且无横向溢出", async () => {
     for (const width of [1000, 350]) {
