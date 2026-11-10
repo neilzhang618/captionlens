@@ -80,7 +80,7 @@ export async function proofreadLocalJob(id: string, initial: LocalJob, record: T
     if (Date.now() >= deadline) throw new Error("AI 校对等待超时，已保留原始转写。稍后重新打开字幕栏可同步结果。");
     const progress = job.proofreading?.progress;
     await update(job.proofreading?.status === "queued" ? "AI 校对排队中…" :
-      "正在 AI 校对并转换简体中文…" + (typeof progress === "number" && Number.isFinite(progress) ? " " + Math.min(100, Math.max(0, Math.round(progress))) + "%" : ""));
+      "正在 AI 校对…" + (typeof progress === "number" && Number.isFinite(progress) ? " " + Math.min(100, Math.max(0, Math.round(progress))) + "%" : ""));
     await wait();
     job = await request(jobPath(id));
   }

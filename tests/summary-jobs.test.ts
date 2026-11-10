@@ -72,8 +72,10 @@ describe("summary tasks", () => {
     const record = await jobs.start(input);
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     expect((await jobs.cancel(record.key))?.message).toContain("停止");
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
     await jobs.start(input, true);
     expect((await settled(record.key))?.status).toBe("ready");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
   it("stops old requests when connection/model changes and does not publish their response", async () => {
     hold();

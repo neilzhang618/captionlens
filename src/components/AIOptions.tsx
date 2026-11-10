@@ -39,7 +39,7 @@ export function AIOptions() {
       if (action === "save") {
         await writeLocal(aiSettingsKey, value);
         setSettings(value);
-        setMessage(value.url ? "AI 连接已保存。首次打开视频的「AI总结」时会自动生成。" : "已关闭 AI 连接，已缓存的总结仍可查看。");
+        setMessage(value.url ? "AI 连接已保存。在视频的「AI总结」页点击「生成总结」即可开始。" : "已关闭 AI 连接，已缓存的总结仍可查看。");
       } else if (action === "models") {
         const ids = await send<string[]>({ type: "listAIModels", settings: value });
         setModels(ids);

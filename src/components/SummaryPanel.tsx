@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, LoaderCircle, RefreshCw, Settings2, Sparkles } from "lucide-react";
+import { Check, Copy, LoaderCircle, RefreshCw, Settings2, Sparkles, Square } from "lucide-react";
 import type { Cue } from "../types";
 import { isExtension, send } from "../lib/bridge";
 import { summaryMarkdown, type SummaryRecord } from "../lib/summary";
@@ -23,14 +23,21 @@ export function SummaryPanel({ document, title, cues, videoUrl, visible, connect
   const input = useMemo(() => ({ document, title, cues, videoUrl }), [document, title, cues, videoUrl]);
   const [state, setState] = useState<{ input: typeof input; record?: SummaryRecord; loading: boolean; error: string; readError: string }>({ input, loading: true, error: "", readError: "" });
   const session = useRef<{ input: typeof input; key: string; live: boolean; pending: boolean; revision: number } | null>(null);
-  const autoAttempted = useRef(new Set<string>());
   const currentState = state.input === input ? state : { loading: true, error: "", readError: "", record: undefined };
   const record = currentState.record;
   const running = record?.status === "running";
   const [acting, setActing] = useState(false);
   const markdown = useMemo(() => record?.summary ? summaryMarkdown(record.summary, cues, videoUrl) : "", [record?.summary, cues, videoUrl]);
   const maxTime = useMemo(() => cues.reduce((end, cue) => Math.max(end, cue.end), 0), [cues]);
-  const [copyFeedback, setCopyFeedback] = useState<{ markdown: string; message: string }>();
+  const [copyFeedback, setCopyFeedback] = useState<{ input: typeof input; markdown: string; error?: string }>();
+  const currentCopyFeedback = copyFeedback?.input === input && copyFeedback.markdown === markdown ? copyFeedback : undefined;
+  const copied = !!currentCopyFeedback && !currentCopyFeedback.error;
+
+  useEffect(() => {
+    if (!copyFeedback || copyFeedback.error) return;
+    const timer = setTimeout(() => setCopyFeedback(undefined), 2000);
+    return () => clearTimeout(timer);
+  }, [copyFeedback]);
 
   useEffect(() => {
     const current = { input, key: "", live: true, pending: false, revision: 0 };
@@ -44,20 +51,12 @@ export function SummaryPanel({ document, title, cues, videoUrl, visible, connect
       if (!current.live || current.pending) return;
       current.pending = true;
       const revision = current.revision;
-      let operation: "read" | "start" = "read";
       try {
         let next: SummaryRecord | undefined;
         if (!current.key) {
           const prepared = await send<{ key: string; record?: SummaryRecord }>({ type: "summaryPrepare", input });
           current.key = prepared.key;
           next = prepared.record;
-          if (current.live && revision === current.revision && !next && !autoAttempted.current.has(current.key)) {
-            autoAttempted.current.add(current.key);
-            if (autoAttempted.current.size > 20) autoAttempted.current.delete(autoAttempted.current.values().next().value!);
-            operation = "start";
-            next = await send<SummaryRecord>({ type: "summaryStart", input });
-            autoAttempted.current.delete(current.key);
-          }
         } else next = await send<SummaryRecord | undefined>({ type: "summaryRead", key: current.key });
         if (current.live && revision === current.revision) setState(previous => {
           const changed = next?.key !== previous.record?.key || next?.updatedAt !== previous.record?.updatedAt || next?.status !== previous.record?.status;
@@ -65,7 +64,7 @@ export function SummaryPanel({ document, title, cues, videoUrl, visible, connect
         });
       } catch (error) {
         if (current.live && revision === current.revision) setState(previous => ({ ...previous, input, loading: false,
-          [operation === "read" ? "readError" : "error"]: error instanceof Error ? error.message : "无法读取总结，请重试。" }));
+          readError: error instanceof Error ? error.message : "无法读取总结，请重试。" }));
       } finally { if (revision === current.revision) current.pending = false; }
     };
     void read();
@@ -85,7 +84,6 @@ export function SummaryPanel({ document, title, cues, videoUrl, visible, connect
       const next = await send<SummaryRecord | undefined>(cancel
         ? { type: "summaryCancel", key: record?.key || current.key }
         : { type: "summaryStart", input, regenerate: !!record });
-      if (!cancel && next) autoAttempted.current.delete(next.key);
       if (current.live) {
         if (next) current.key = next.key;
         setState({ input, record: next, loading: false, error: "", readError: "" });
@@ -100,38 +98,44 @@ export function SummaryPanel({ document, title, cues, videoUrl, visible, connect
   const message = currentState.error || currentState.readError || (record?.status === "error" ? record.message : "");
   const trusted = (event: React.MouseEvent) => !trustedActionsOnly || event.isTrusted;
   async function copy(root: Document | ShadowRoot) {
-    try { await copyText(markdown, root); setCopyFeedback({ markdown, message: "已复制 Markdown" }); }
-    catch (error) { setCopyFeedback({ markdown, message: error instanceof Error ? error.message : "复制失败，请选中正文复制。" }); }
+    try { await copyText(markdown, root); setCopyFeedback({ input, markdown }); }
+    catch (error) { setCopyFeedback({ input, markdown, error: error instanceof Error ? error.message : "复制失败，请选中正文复制。" }); }
   }
   if (!visible) return null;
   return <section className="summary-panel" aria-label="视频总结">
     <div className="summary-toolbar">
       <button className="pill" onClick={onSettings}><Settings2 size={14} aria-hidden="true" />AI 连接设置</button>
-      {markdown && <button className="pill" onClick={event => {
-        if (trusted(event)) void copy(event.currentTarget.getRootNode() as Document | ShadowRoot);
-      }}><Copy size={14} aria-hidden="true" />复制 Markdown</button>}
-      {record?.summary && !running && <button className="pill" disabled={busy || acting || currentState.loading} onClick={event => { if (trusted(event)) void act(); }}>
-        <RefreshCw size={14} aria-hidden="true" />重新生成
-      </button>}
+      <div className="summary-actions">
+        {record?.summary && !running && <button className="pill" disabled={busy || acting || currentState.loading} onClick={event => { if (trusted(event)) void act(); }}>
+          <RefreshCw size={14} aria-hidden="true" />重新生成
+        </button>}
+        {markdown && <button className="pill summary-copy" aria-live="polite" aria-atomic="true" onClick={event => {
+          if (trusted(event)) void copy(event.currentTarget.getRootNode() as Document | ShadowRoot);
+        }}>
+          {copied ? <Check className="summary-copy-check" size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+          {copied ? "已复制" : "复制"}
+        </button>}
+      </div>
     </div>
-    <div className="summary-copy-status" role="status">{copyFeedback?.markdown === markdown ? copyFeedback.message : ""}</div>
+    <div className="summary-copy-status" role="status">{currentCopyFeedback?.error}</div>
     {!record?.summary && !running && <div className="empty summary-empty">
       <Sparkles size={32} aria-hidden="true" />
-      <h3>分段读懂视频</h3>
-      <p>{!isExtension ? "请在扩展中配置 AI 连接并生成总结。" : !cues.length ? "先读取或导入字幕，再生成总结。" : "首次打开此页会自动总结，点击文中的时间链接即可跳转播放。"}</p>
+      <h3>AI总结</h3>
+      <p>{!isExtension ? "请在扩展中配置 AI 连接并生成总结。" : !cues.length ? "先读取或导入字幕，再生成总结。" : "点击下方按钮开始总结。"}</p>
       {isExtension && <button className="primary-button" disabled={!cues.length || busy || acting || currentState.loading} onClick={event => { if (trusted(event)) void act(); }}>
-        <Sparkles size={15} aria-hidden="true" />{acting ? "正在提交…" : currentState.loading ? "读取总结…" : "生成总结"}
+        <Sparkles size={15} aria-hidden="true" />{acting ? "正在提交…" : currentState.loading ? "读取总结…" : record?.status === "error" || currentState.error ? "重试生成" : "生成总结"}
       </button>}
     </div>}
     <div role="status" aria-live="polite" className="summary-status">
-      {running && <><LoaderCircle className="spinning" size={18} aria-hidden="true" /><span>正在生成 AI 总结…</span>
-        <button className="text-button" disabled={acting} onClick={event => { if (trusted(event)) void act(true); }}>停止生成</button></>}
+      {running && <>
+        <span className="summary-progress"><LoaderCircle className="spinning" size={18} aria-hidden="true" /><span>正在生成 AI 总结…</span></span>
+        <button className="pill summary-stop" disabled={acting} onClick={event => { if (trusted(event)) void act(true); }}>
+          <Square size={12} fill="currentColor" aria-hidden="true" />停止生成
+        </button>
+      </>}
     </div>
     {message && <p className="summary-error" role="alert">{message}</p>}
-    {record?.summary && <>
-      <p className="summary-meta">{record.summaryModel ?? record.model}{running || record.status === "error" ? " · 显示上次总结" : " · 已保存在本机"}</p>
-      <SummaryMarkdown markdown={markdown} videoUrl={videoUrl} maxTime={maxTime} enabled={connected && !busy} onSeek={onSeek} />
-    </>}
-    <p className="summary-disclosure">首次打开「AI总结」时发送标题与字幕，已有总结直接复用。本机保留最近使用的 20 份总结。</p>
+    {record?.summary && <SummaryMarkdown markdown={markdown} videoUrl={videoUrl} maxTime={maxTime} enabled={connected && !busy} onSeek={onSeek} />}
+    <p className="summary-disclosure">点击生成时才发送标题与字幕，已有总结直接复用。本机保留最近使用的 20 份总结。</p>
   </section>;
 }

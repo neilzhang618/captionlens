@@ -31,7 +31,7 @@ const server = createServer(async (req, res) => {
   requests.push(body);
   const subtitles = JSON.parse(body.messages[1].content).subtitles;
   const first = subtitles[0], second = subtitles[Math.min(1, subtitles.length - 1)];
-  const content = mode === "invalid" ? "{}" : "# 视频总结\n\n这是一份基于字幕的中文概览。\n\n## 开场与方法\n\n" +
+  const content = mode === "invalid" ? "{}" : "# 视频总结\n\n这是一份基于字幕的中文概览（" + body.model + "）。\n\n## 开场与方法\n\n" +
     "开场观点 " + first.timestamp + "(" + first.link + ") 与后面的关键方法 " + second.timestamp + "(" + second.link + ") 相互呼应。\n\n" +
     "## 小结\n\n- **理解**视频的主要内容。\n- 从对应片段回看细节。";
   const finish = () => json({ choices: [{ message: { content } }] });
@@ -88,12 +88,17 @@ try {
   }
   const first = await video();
 
-  await test("never summarizes before opening the AI tab; missing configuration is actionable", async () => {
+  await test("opening the AI tab waits for a click; missing configuration is actionable", async () => {
     assert.equal(requests.length, 0);
     const tab = first.host.getByRole("button", { name: "AI总结", exact: true });
     await tab.evaluate(button => button.click());
     assert.equal(await tab.getAttribute("aria-pressed"), "false", "Host-page synthetic events must not activate AI");
     await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await first.host.getByRole("button", { name: "生成总结", exact: true }).waitFor();
+    await first.page.waitForTimeout(1700);
+    assert.equal(requests.length, 0);
+    assert.equal(await first.host.getByRole("alert").count(), 0);
+    await first.host.getByRole("button", { name: "生成总结", exact: true }).click();
     await first.host.getByRole("alert").filter({ hasText: "配置 AI" }).waitFor();
     await new Promise(resolve => setTimeout(resolve, 1700));
     assert.equal(requests.length, 0);
@@ -119,18 +124,24 @@ try {
     const audit = await new AxeBuilder({ page: options }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
     assert.deepEqual(audit.violations.map(v => v.id), []);
   });
-  await test("first AI-tab visit starts automatically and key points seek and play exact cue times", async () => {
-    // A fresh panel has not yet attempted this video with missing settings.
+  await test("only an explicit generate click starts AI and key points seek and play exact cue times", async () => {
     await first.page.reload();
     await call("openEmbedded", { tabId: first.tabId });
     await first.host.locator(".cue").first().waitFor();
     assert.equal(requests.length, 0);
     await first.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    const generate = first.host.getByRole("button", { name: "生成总结", exact: true });
+    await generate.waitFor();
+    await first.page.waitForTimeout(1700);
+    assert.equal(requests.length, 0);
+    await generate.evaluate(button => button.click());
+    assert.equal(requests.length, 0, "Host-page synthetic events must not start generation");
+    await generate.click();
     await first.host.locator(".summary-time-link").nth(1).waitFor();
     assert.equal(await first.host.locator(".summary-markdown h2").count(), 2);
     assert.equal(await first.host.locator(".summary-markdown p").filter({ hasText: "相互呼应" }).locator("a").count(), 2);
     assert.equal(await first.host.locator(".summary-point").count(), 0);
-    assert(await first.host.getByRole("button", { name: "复制 Markdown", exact: true }).isVisible());
+    assert(await first.host.getByRole("button", { name: "复制", exact: true }).isVisible());
     assert.equal(requests.length, 1);
     await first.host.getByRole("button", { name: "重新生成", exact: true }).evaluate(button => button.click());
     assert.equal(await first.host.getByRole("button", { name: "停止生成", exact: true }).count(), 0);
@@ -170,13 +181,22 @@ try {
     held?.();
     mode = "normal";
     await first.host.getByRole("button", { name: "重新生成", exact: true }).click();
-    await first.host.locator(".summary-meta").filter({ hasText: "fixture-new · 已保存在本机" }).waitFor();
+    await until(() => requests.length === 3);
+    const regenerate = first.host.getByRole("button", { name: "重新生成", exact: true });
+    await regenerate.waitFor();
+    await until(() => regenerate.isEnabled());
+    assert.equal(await first.host.getByRole("alert").count(), 0, "Regeneration must complete without errors");
+    assert.match(await first.host.locator(".summary-markdown").textContent(), /中文概览（fixture-new）/, "The rendered summary must come from the new model");
     assert.equal(requests.length, 3);
     assert.equal(requests.at(-1).model, "fixture-new");
   });
-  await test("new subtitle content invalidates the cache and automatically summarizes while visible", async () => {
+  await test("new subtitle content uses a separate cache and still waits for manual generation", async () => {
     await first.host.getByLabel("导入字幕文件", { exact: true }).setInputFiles({ name: "new.srt", mimeType: "text/plain",
       buffer: Buffer.from("1\n00:00:23,750 --> 00:00:28,000\nChanged transcript\n") });
+    await first.host.getByRole("button", { name: "生成总结", exact: true }).waitFor();
+    await first.page.waitForTimeout(1700);
+    assert.equal(requests.length, 3);
+    await first.host.getByRole("button", { name: "生成总结", exact: true }).click();
     await until(() => requests.length === 4);
     await first.host.locator(".summary-time-link").first().waitFor();
     assert.match(await first.host.locator(".summary-time-link").first().getAttribute("title"), /00:23/);
@@ -200,6 +220,43 @@ try {
     const audit = await new AxeBuilder({ page: panel }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
     assert.deepEqual(audit.violations.map(v => v.id), []);
     await panel.close();
+  });
+  await test("stopping initial generation permits manual retry; stopping regeneration keeps the previous summary", async () => {
+    const other = await video("/cancel");
+    const before = requests.length;
+    await other.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    mode = "hold";
+    await other.host.getByRole("button", { name: "生成总结", exact: true }).click();
+    await until(() => requests.length === before + 1);
+    await other.host.getByRole("button", { name: "停止生成", exact: true }).click();
+    await other.host.getByRole("alert").filter({ hasText: "已停止生成" }).waitFor();
+    assert.equal(await other.host.locator(".summary-markdown").count(), 0);
+    await other.host.getByRole("button", { name: "笔记", exact: true }).click();
+    await other.host.getByRole("button", { name: "AI总结", exact: true }).click();
+    await other.host.getByRole("button", { name: "重试生成", exact: true }).waitFor();
+    await other.page.waitForTimeout(1700);
+    assert.equal(requests.length, before + 1, "Reopening a stopped task must not restart it");
+    held?.();
+    mode = "normal";
+    await other.host.getByRole("button", { name: "重试生成", exact: true }).click();
+    await other.host.locator(".summary-time-link").first().waitFor();
+    assert.equal(requests.length, before + 2);
+    const previous = await other.host.locator(".summary-markdown").textContent();
+    mode = "hold";
+    await other.host.getByRole("button", { name: "重新生成", exact: true }).click();
+    await until(() => requests.length === before + 3);
+    await other.host.getByRole("button", { name: "停止生成", exact: true }).click();
+    await other.host.getByRole("alert").filter({ hasText: "已停止生成" }).waitFor();
+    assert.equal(await other.host.locator(".summary-markdown").textContent(), previous);
+    held?.();
+    mode = "normal";
+    const regenerate = other.host.getByRole("button", { name: "重新生成", exact: true });
+    await regenerate.click();
+    await until(() => requests.length === before + 4);
+    await regenerate.waitFor();
+    await until(() => regenerate.isEnabled());
+    assert.equal(await other.host.getByRole("alert").count(), 0);
+    await other.page.close();
   });
   await first.page.close();
   await test("persistent cache evicts the least recently visited of 20, not the most recently polled", async () => {

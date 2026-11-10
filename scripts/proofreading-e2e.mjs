@@ -63,11 +63,11 @@ try {
   });
   await page.goto("https://www.bilibili.com/video/BVproofread");
   await until(() => proofreading === 1);
-  await page.getByText(/正在 AI 校对并转换简体中文/).last().waitFor();
+  await page.getByText(/正在 AI 校对…/).last().waitFor();
   assert.equal(uploads, 1);
   await worker.evaluate(() => chrome.offscreen.closeDocument());
   await page.reload();
-  await page.getByText(/正在 AI 校对并转换简体中文/).last().waitFor();
+  await page.getByText(/正在 AI 校对…/).last().waitFor();
   assert.equal(proofreading, 1);
   finish = true;
   await page.getByRole("button", { name: corrected[0].text, exact: true }).waitFor();

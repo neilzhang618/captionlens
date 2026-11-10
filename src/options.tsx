@@ -83,7 +83,7 @@ function Options() {
       {error && <p role="alert" className="options-error">{error}</p>}
     </section>
     <AIOptions />
-    <footer>仅为你填写的服务申请访问权限。首次打开「AI总结」后才发送标题与字幕，本机缓存最近使用的 20 份总结。</footer>
+    <footer>仅为你填写的服务申请访问权限。点击生成总结时才发送标题与字幕，本机缓存最近使用的 20 份总结。</footer>
   </main>;
 }
 createRoot(document.getElementById("root")!).render(<Options />);

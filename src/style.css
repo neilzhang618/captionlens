@@ -486,8 +486,11 @@ h1 > span {
   align-items: center;
   min-height: 36px;
 }
-.summary-panel { padding: 18px 20px; overflow-wrap: anywhere; }
-.summary-toolbar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.summary-panel { padding: 8px 12px; overflow-wrap: anywhere; }
+.summary-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: space-between; }
+.summary-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.summary-copy { min-width: 78px; justify-content: center; }
+.summary-copy-check { color: #23824b; }
 .summary-empty { padding: 34px 0 20px; }
 .summary-markdown { font-size: max(16px, calc(var(--caption-size) - 2px)); line-height: 1.75; color: #303844; user-select: text; }
 .summary-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1.4em 0 .6em; line-height: 1.45; color: inherit; letter-spacing: normal; font-weight: 600; }
@@ -509,11 +512,12 @@ h1 > span {
 .summary-markdown hr { margin: 1.3em 0; border: 0; border-top: 1px solid #e6dfec; }
 .summary-copy-status { color: #526073; font-size: 12px; }
 .summary-copy-status:not(:empty) { margin-top: 10px; }
-.summary-meta, .summary-disclosure { font-size: 12px; line-height: 1.7; color: #616b79; }
-.summary-meta { margin: 16px 0 0; }
-.summary-disclosure { margin: 24px 0 0; }
+.summary-disclosure { font-size: 12px; line-height: 1.7; color: #616b79; margin: 24px 0 0; }
 .summary-status { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: #624080; font-size: 14px; }
 .summary-status:not(:empty) { margin-top: 20px; }
+.summary-progress { display: inline-flex; align-items: center; gap: 8px; }
+.summary-status .summary-stop { margin-left: auto; padding: 5px 10px; font-weight: 500; color: #624080; background: #f4eef9; border-color: #b8a2cc; }
+.summary-status .summary-stop:hover:not(:disabled) { background: #e9dcf4; border-color: #9575ad; }
 .summary-error { font-size: 14px; color: #a52e42; line-height: 1.7; margin: 16px 0; }
 .panel-tabs-actions .icon-button[aria-expanded="true"] {
   color: #50306f;

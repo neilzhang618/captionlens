@@ -2,9 +2,13 @@ import { chromium } from "playwright";
 import { build } from "esbuild";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
+import { readdir, readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 
 const root = resolve(import.meta.dirname, "..");
+const cssFile = (await readdir(resolve(root, "dist/assets"))).find(name => /^main-.*\.css$/.test(name));
+assert(cssFile, "Build the extension before running the summary UI review");
+const css = await readFile(resolve(root, "dist/assets", cssFile), "utf8");
 const markdownEntry = createRequire(import.meta.url).resolve("react-markdown");
 const fixture = await build({
   stdin: { resolveDir: root, sourcefile: "summary-review.tsx", loader: "tsx", contents: [
@@ -40,7 +44,7 @@ const fixture = await build({
 const browser = await chromium.launch({ channel: "chromium", headless: true });
 try {
   const page = await browser.newPage();
-  await page.route("http://captionlens.test/review", route => route.fulfill({ contentType: "text/html", body: '<meta charset="utf-8"><div id="root"></div>' }));
+  await page.route("http://captionlens.test/review", route => route.fulfill({ contentType: "text/html", body: '<meta charset="utf-8"><style>' + css + '</style><div id="root" data-theme="light"></div>' }));
   await page.addInitScript(() => {
     window.reads = 0;
     window.seekTimes = [];
@@ -104,6 +108,17 @@ try {
     window.prepareDelay = 1000;
   });
   await page.getByRole("button", { name: "停止生成", exact: true }).waitFor();
+  for (const width of [320, 480]) {
+    await page.locator("#list").evaluate((list, width) => { list.style.width = width + "px"; }, width);
+    const progress = await page.locator(".summary-progress").boundingBox();
+    const stop = await page.getByRole("button", { name: "停止生成", exact: true }).boundingBox();
+    assert(progress && stop);
+    assert(Math.abs(progress.y + progress.height / 2 - stop.y - stop.height / 2) < 1, "Progress and stop button must be vertically aligned");
+    assert(stop.x >= progress.x + progress.width, "Stop button must stay beside progress text");
+    assert(await page.locator("#list").evaluate(list => list.scrollWidth <= list.clientWidth));
+  }
+  await page.locator("#list").evaluate(list => { list.style.width = ""; });
+  console.log("PASS generation status and stop button align in narrow and wide panels");
   await page.locator("#toggle").click();
   await page.locator("#toggle").click();
   await page.getByRole("button", { name: "停止生成", exact: true }).click();
@@ -115,18 +130,30 @@ try {
   await page.addScriptTag({ content: fixture.outputFiles[0].text });
   await page.evaluate(() => { window.summaryRecord = undefined; window.failStart = true; });
   await page.locator("#toggle").click();
+  await page.getByRole("button", { name: "生成总结", exact: true }).waitFor();
+  await page.waitForTimeout(1700);
+  assert.equal(await page.evaluate(() => window.starts), 0);
+  await page.locator("#toggle").click();
+  await page.locator("#toggle").click();
+  await page.getByRole("button", { name: "生成总结", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "Please configure AI connection" }).waitFor();
+  await page.waitForTimeout(1700);
+  assert(await page.getByRole("alert").filter({ hasText: "Please configure AI connection" }).isVisible());
   assert.equal(await page.evaluate(() => window.starts), 1);
   await page.evaluate(() => { window.failStart = false; });
-  await page.getByRole("button", { name: "生成总结", exact: true }).click();
+  await page.getByRole("button", { name: "重试生成", exact: true }).click();
   await page.locator(".summary-time-link").nth(11).waitFor();
   assert.equal(await page.evaluate(() => window.starts), 2);
   await page.locator("#toggle").click();
   await page.evaluate(() => { window.summaryRecord = undefined; });
   await page.locator("#toggle").click();
+  await page.getByRole("button", { name: "生成总结", exact: true }).waitFor();
+  await page.waitForTimeout(1700);
+  assert.equal(await page.evaluate(() => window.starts), 2);
+  await page.getByRole("button", { name: "生成总结", exact: true }).click();
   await page.waitForFunction(() => window.starts === 3);
   await page.locator(".summary-time-link").nth(11).waitFor();
-  console.log("PASS a successful manual retry allows automatic regeneration after LRU eviction");
+  console.log("PASS empty or evicted summaries wait for a click, failures remain visible, and explicit retries succeed");
   const markdown = "# 视频总结\n\n## 第一部分\n\n**同一段落**引用两个时刻 [00:10](#t=10) 和 [00:30](#t=30.5)。\n\n" +
     "- 要点一\n- 要点二\n\n[外部资料](https://example.test/article) [越界](#t=99999) [危险链接](javascript:alert(1))\n\n" +
     "![图片说明](https://tracker.test/pixel.png)\n\n<script>window.summaryUnsafe=true</script>";
@@ -148,9 +175,26 @@ try {
   assert.equal(imageRequests, 0);
   assert.equal(await page.getByRole("link", { name: "外部资料", exact: true }).getAttribute("rel"), "noopener noreferrer");
   console.log("PASS multiple inline citations seek independently; HTML, unsafe links and remote images stay inert");
-  await page.getByRole("button", { name: "复制 Markdown", exact: true }).click();
+  assert.deepEqual(await page.locator(".summary-actions button").allTextContents(), ["重新生成", "复制"]);
+  const copyWidth = (await page.getByRole("button", { name: "复制", exact: true }).boundingBox()).width;
+  await page.getByRole("button", { name: "复制", exact: true }).click();
   await page.waitForFunction(() => window.copied !== "");
   assert.equal(await page.evaluate(() => window.copied), markdown);
+  const copied = page.getByRole("button", { name: "已复制", exact: true });
+  await copied.waitFor();
+  assert.equal((await copied.boundingBox()).width, copyWidth);
+  assert.equal(await page.locator(".summary-copy-status").textContent(), "");
+  assert.equal(await copied.locator("svg").evaluate(icon => getComputedStyle(icon).color), "rgb(35, 130, 75)");
+  await page.locator("#root").evaluate(root => { root.dataset.theme = "dark"; });
+  assert.equal(await copied.locator("svg").evaluate(icon => getComputedStyle(icon).color), "rgb(113, 217, 156)");
+  await page.locator("#root").evaluate(root => { root.dataset.theme = "light"; });
+  await page.waitForTimeout(1700);
+  assert(await copied.isVisible(), "Copy feedback should remain for two seconds");
+  await copied.click();
+  await page.waitForTimeout(1100);
+  assert(await copied.isVisible(), "Copying again should restart the feedback timer");
+  await page.getByRole("button", { name: "复制", exact: true }).waitFor({ timeout: 1500 });
+  console.log("PASS copy feedback uses a green check in the button, resets after two seconds, and restarts on repeat copy");
   await page.evaluate(() => {
     window.copied = "";
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
@@ -160,10 +204,10 @@ try {
       return true;
     };
   });
-  await page.getByRole("button", { name: "复制 Markdown", exact: true }).click();
+  await page.getByRole("button", { name: "复制", exact: true }).click();
   assert.equal(await page.evaluate(() => window.copied), markdown);
   assert.equal(await page.locator("textarea").count(), 0);
-  assert(await page.getByRole("button", { name: "复制 Markdown", exact: true }).evaluate(button => button === document.activeElement));
+  assert(await page.getByRole("button", { name: "已复制", exact: true }).evaluate(button => button === document.activeElement));
   const selected = await page.locator(".summary-markdown").evaluate(body => {
     const range = document.createRange(); range.selectNodeContents(body);
     const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
