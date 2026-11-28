@@ -1061,6 +1061,7 @@ h1 > span {
 }
 .extension-shell .panel-top {
   padding-top: 12px;
+  padding-bottom: 4px;
 }
 .extension-shell .title-line { margin-top: 0; }
 .extension-shell .cue-text {
@@ -1085,7 +1086,7 @@ h1 > span {
 .embedded-shell .caption-panel { min-height: 0; }
 .embedded-shell .toast { position: absolute; bottom: 60px; }
 .embedded-shell .extension-brand { padding: 10px 12px; gap: 7px; }
-.embedded-shell .panel-top { padding: 12px 16px; }
+.embedded-shell .panel-top { padding: 12px 16px 4px; }
 .embedded-shell .panel-top > p { display: none; }
 .embedded-shell .title-line { margin-top: 0; }
 .embedded-shell .title-line h2 { font-size: 13px; }

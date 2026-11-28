@@ -9,6 +9,8 @@ const output = resolve(root, "test-results");
 const profile = await mkdtemp(resolve(tmpdir(), "captionlens-review-"));
 let context;
 const results = [];
+const tabsOnly = process.argv.includes("--tabs-only");
+const themeOnly = process.argv.includes("--theme-only");
 async function until(fn, timeout = 12000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -101,7 +103,7 @@ try {
     return worker.evaluate(url => chrome.tabs.query({}).then(tabs => tabs.find(tab => tab.url === url)), page.url());
   }
   let panelCounter = 0;
-  async function panelInWindow(windowId, followActive = false) {
+  async function panelInWindow(windowId, followActive = false, count = 40) {
     // Standalone rendering checks pin their video because the panel is itself
     // a browser tab. Lifecycle checks use the normal, unpinned sidebar path.
     const binding = await worker.evaluate(id => chrome.storage.session.get("captionWindow:" + id).then(saved => saved["captionWindow:" + id]),windowId);
@@ -110,7 +112,7 @@ try {
     await worker.evaluate(({windowId,url,active}) => chrome.tabs.create({windowId,url,active}), {windowId,url,active:!followActive});
     await until(() => context.pages().some(page => page.url() === url));
     const panel = context.pages().find(page => page.url() === url);
-    await until(async () => await panel.locator(".cue").count() === 40);
+    await until(async () => await panel.locator(".cue").count() === count);
     return panel;
   }
   async function returnToCaptions(host) {
@@ -126,7 +128,7 @@ try {
     assert(Math.max(...positions) - Math.min(...positions) < 1, "Returning to captions should position before painting, without a long animation");
     return positions[0];
   }
-  if (!process.argv.includes("--tabs-only")) {
+  if (!tabsOnly && !themeOnly) {
   await test("多语言默认中文主轨、英文副轨，页面与侧栏均不开双语", async () => {
     const page = await videoPage("BVlanguages");
     const embedded = page.locator("#captionlens-embedded");
@@ -695,7 +697,7 @@ try {
     await fontPage.close();
   });
   }
-  {
+  if (!themeOnly) {
     const first = await videoPage("BVswitchA");
     const second = await videoPage("BVswitchB");
     const firstTab = await tabInfo(first), secondTab = await tabInfo(second);
@@ -725,6 +727,63 @@ try {
         await activate(firstTab.id);
         await shows(panel,"BVswitchA");
         await until(async () => (await panel.locator(".play-time").innerText()).startsWith("00:12 /"));
+      });
+      await test("点击下一集后，两种字幕栏都等待新视频元数据并自动恢复", async () => {
+        const embedded = first.locator("#captionlens-embedded");
+        try {
+          await first.evaluate(() => {
+            history.pushState({}, "", "/video/BVswitchNext/");
+            document.title = "BVswitchNext";
+            document.querySelector("video").currentTime = 26;
+            // Bilibili updates the route before the new player metadata.
+            setTimeout(() => {
+              window.__INITIAL_STATE__ = {videoData:{bvid:"BVswitchNext",cid:30}};
+            }, 1200);
+          });
+          await until(async () => await panel.locator(".cue").count() === 0);
+          await shows(embedded,"BVswitchNext");
+          await shows(panel,"BVswitchNext");
+          for (const host of [embedded, panel]) {
+            assert.equal(await host.getByRole("alert").count(),0);
+            assert.equal(await host.getByRole("button",{name:"BVswitchA caption 0",exact:true}).count(),0);
+            await until(async () => (await host.locator(".play-time").innerText()).startsWith("00:26 /"));
+          }
+          await panel.getByLabel("播放速度").selectOption("1.5");
+          await until(async () => await first.locator("video").evaluate(video => video.playbackRate) === 1.5);
+        } finally {
+          await first.evaluate(() => {
+            history.pushState({}, "", "/video/BVswitchA/");
+            document.title = "BVswitchA";
+            window.__INITIAL_STATE__ = {videoData:{bvid:"BVswitchA",cid:10}};
+          });
+        }
+        await shows(panel,"BVswitchA");
+      });
+      await test("等待切集元数据时切换标签页，旧重试不会覆盖新目标", async () => {
+        try {
+          await first.evaluate(() => history.pushState({}, "", "/video/BVswitchPending/"));
+          await until(async () => await panel.locator(".cue").count() === 0);
+          // Wait past the initial retry to exercise a suspended capture.
+          await panel.waitForTimeout(700);
+          assert.equal(await panel.getByRole("alert").count(),0);
+          assert(await panel.getByRole("button",{name:"重新读取字幕",exact:true}).isDisabled());
+          await activate(secondTab.id);
+          await shows(panel,"BVswitchB");
+          await first.evaluate(() => {
+            window.__INITIAL_STATE__ = {videoData:{bvid:"BVswitchPending",cid:40}};
+          });
+          await shows(first.locator("#captionlens-embedded"),"BVswitchPending");
+          await panel.waitForTimeout(1700);
+          assert.equal(await panel.getByRole("button",{name:"BVswitchB caption 0",exact:true}).count(),1);
+          assert.equal(await panel.getByRole("alert").count(),0);
+        } finally {
+          await first.evaluate(() => {
+            history.pushState({}, "", "/video/BVswitchA/");
+            window.__INITIAL_STATE__ = {videoData:{bvid:"BVswitchA",cid:10}};
+          });
+          await activate(firstTab.id);
+        }
+        await shows(panel,"BVswitchA");
       });
       await test("快速切换时，旧标签页迟到的字幕不会覆盖当前视频", async () => {
         let release, started;
@@ -786,6 +845,84 @@ try {
       await panel?.close();
       await second.close();
       await first.close();
+    }
+  }
+  if (!tabsOnly) {
+    await worker.evaluate(() => chrome.storage.local.set({readingTheme:"light"}));
+    const page = await videoPage("BVlong", "", 645);
+    const embedded = page.locator("#captionlens-embedded .extension-shell");
+    await embedded.getByRole("button", {name:"打开侧栏",exact:true}).click();
+    const panel = await panelInWindow((await tabInfo(page)).windowId, false, 645);
+    const sidebar = panel.locator(".extension-shell");
+    const hosts = [embedded, sidebar];
+    const sameTheme = theme => until(async () =>
+      (await Promise.all(hosts.map(host => host.getAttribute("data-theme")))).every(value => value === theme));
+    try {
+      await test("长字幕主题切换不启动批量动画，两种模式同步且保持阅读位置", async () => {
+        for (const host of hosts) {
+          await host.getByRole("button", {name:/自动跟随字幕/}).click();
+          await host.evaluate(root => {
+            const list = root.querySelector(".caption-list");
+            list.scrollTop = 7500;
+            root.themeSnapshot = {scroll:list.scrollTop,first:list.firstElementChild,last:list.lastElementChild};
+          });
+        }
+        const timings = [];
+        for (const [mode, owner, host] of [["sidebar",panel,sidebar],["embedded",page,embedded]]) {
+          await owner.bringToFront();
+          for (const theme of ["dark","light"]) {
+            const result = await host.evaluate(async root => {
+              await new Promise(requestAnimationFrame);
+              const start = performance.now();
+              root.querySelector(".theme-toggle").click();
+              await new Promise(requestAnimationFrame);
+              return {theme:root.dataset.theme,elapsed:performance.now()-start,
+                transitions:root.getAnimations({subtree:true}).filter(animation => animation instanceof CSSTransition).length,
+                text:getComputedStyle(root.querySelectorAll(".cue-text")[1]).color};
+            });
+            assert.equal(result.theme,theme);
+            assert.equal(result.transitions,0,"Theme changes must not animate thousands of subtitle buttons");
+            assert.equal(result.text,theme === "dark" ? "rgb(232, 231, 238)" : "rgb(32, 36, 44)");
+            timings.push({mode,...result});
+            await sameTheme(theme);
+            for (const current of hosts) {
+              const state = await current.evaluate(root => {
+                const list = root.querySelector(".caption-list"), before = root.themeSnapshot;
+                return {sameNodes:before.first === list.firstElementChild && before.last === list.lastElementChild,
+                  sameScroll:before.scroll === list.scrollTop,count:root.querySelectorAll(".cue").length};
+              });
+              assert.deepEqual(state,{sameNodes:true,sameScroll:true,count:645});
+            }
+            assert.equal(await panel.evaluate(() => document.documentElement.dataset.captionlensTheme),theme);
+            assert.equal(await page.evaluate(() => document.documentElement.hasAttribute("data-captionlens-theme")),false,
+              "Embedded themes must not modify the video site");
+          }
+        }
+        console.log("THEME TIMINGS " + JSON.stringify(timings));
+      });
+      await test("快速切换后恢复悬停动画，主题偏好保存并在重开时恢复", async () => {
+        await panel.bringToFront();
+        await sidebar.evaluate(async root => {
+          for (let i=0;i<3;i++) {
+            root.querySelector(".theme-toggle").click();
+            await new Promise(requestAnimationFrame);
+          }
+        });
+        await sameTheme("dark");
+        await until(async () => await worker.evaluate(() => chrome.storage.local.get("readingTheme").then(saved => saved.readingTheme)) === "dark");
+        await until(async () => !(await sidebar.evaluate(root => root.hasAttribute("data-theme-changing"))));
+        assert.equal(await sidebar.locator(".cue-actions").first().evaluate(element => getComputedStyle(element).transitionDuration),"0.1s");
+        assert.equal(await sidebar.getByRole("button",{name:"暗色模式",exact:true}).getAttribute("aria-pressed"),"true");
+        await panel.reload();
+        await until(async () => await panel.locator(".cue").count() === 645);
+        await sameTheme("dark");
+        await sidebar.getByRole("button",{name:"暗色模式",exact:true}).focus();
+        await panel.keyboard.press("Space");
+        await sameTheme("light");
+      });
+    } finally {
+      await panel.close();
+      await page.close();
     }
   }
   await test("回归浏览器无未捕获异常", async () => assert.deepEqual(errors,[]));

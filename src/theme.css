@@ -12,6 +12,12 @@
   background: #f6f5f2;
 }
 [data-theme] { color-scheme: light; }
+/* Theme changes are immediate; regular hover and playback transitions resume
+   after the new palette has painted. This also covers embedded shadow DOM. */
+[data-theme-changing],
+[data-theme-changing] *,
+[data-theme-changing] *::before,
+[data-theme-changing] *::after { transition: none !important; }
 [data-theme="dark"] {
   color-scheme: dark;
   --theme-bg: #17181d;

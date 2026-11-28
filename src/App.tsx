@@ -13,7 +13,6 @@ import {
   Headphones,
   Languages,
   LoaderCircle,
-  Moon,
   Pause,
   Play,
   RefreshCw,
@@ -23,7 +22,6 @@ import {
   Settings2,
   Sparkles,
   Star,
-  Sun,
   Upload,
   X,
 } from "lucide-react";
@@ -51,7 +49,8 @@ import {
 import { demoCues, demoTranslation } from "./demo";
 import { documentKey } from "./lib/bookmarks";
 import { useBookmarks } from "./lib/useBookmarks";
-import { useReadingTheme, type ReadingTheme } from "./lib/useReadingTheme";
+import type { ReadingTheme } from "./lib/useReadingTheme";
+import { ReadingThemeShell, ReadingThemeToggle } from "./components/ReadingTheme";
 import { randomId } from "./lib/id";
 import { scrollTranscript } from "./lib/scroll";
 import { readPreferredTracks } from "./lib/tracks";
@@ -120,19 +119,6 @@ export default function App({ embedded = false, onClose, initialTheme = "light" 
   const [canRetryTranscription, setCanRetryTranscription] = useState(false);
   const [connected, setConnected] = useState(!isExtension);
   const [error, setError] = useState("");
-  const { theme, toggleTheme } = useReadingTheme(setError, initialTheme);
-  useLayoutEffect(() => {
-    // Theme the whole extension document, including its canvas and scrollbars.
-    // Embedded panels must leave the video site's document untouched.
-    if (embedded) return;
-    const root = document.documentElement;
-    const previous = root.getAttribute("data-captionlens-theme");
-    root.setAttribute("data-captionlens-theme", theme);
-    return () => {
-      if (previous === null) root.removeAttribute("data-captionlens-theme");
-      else root.setAttribute("data-captionlens-theme", previous);
-    };
-  }, [embedded, theme]);
   const { bookmarks, ready: bookmarksReady, mutate: mutateBookmark } = useBookmarks(docKey, setError);
   const [owner] = useState(randomId);
   const controlGeneration = useRef(0);
@@ -503,15 +489,16 @@ export default function App({ embedded = false, onClose, initialTheme = "light" 
       try {
         let found = await send<VideoSource[]>({ type: "capture", tabId });
         // SPA navigation can update the URL before the player metadata is ready.
-        for (let attempt = 0; embedded && (!found.length || found[0].pending); attempt++) {
+        // Both panels must retry pending metadata; only the embedded panel waits
+        // for an absent video, since sidebars also follow tabs without a player.
+        for (let attempt = 0; (embedded && !found.length) || found[0]?.pending; attempt++) {
+          if (token !== generation.current) return;
           await new Promise((resolve) => setTimeout(resolve, Math.min(500 * 2 ** Math.min(attempt, 6), 15000)));
           if (token !== generation.current) return;
           found = await send<VideoSource[]>({ type: "capture", tabId });
         }
         if (token !== generation.current) return;
         if (pendingCapture.current === token) pendingCapture.current = null;
-        if (found[0]?.pending)
-          throw new Error("播放器仍在加载当前视频，请稍后重新读取字幕。");
         inspected = true;
         if (!found.length) {
           setSources([]);
@@ -908,15 +895,7 @@ export default function App({ embedded = false, onClose, initialTheme = "light" 
           AI总结
         </button>
         <div className="panel-tabs-actions">
-          <button
-            className="icon-button theme-toggle"
-            aria-label="暗色模式"
-            aria-pressed={theme === "dark"}
-            title={theme === "dark" ? "切换到亮色模式" : "切换到暗色模式"}
-            onClick={toggleTheme}
-          >
-            {theme === "dark" ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
-          </button>
+          <ReadingThemeToggle />
           <button
             className="icon-button"
             aria-label="字幕与译文设置"
@@ -1376,8 +1355,7 @@ export default function App({ embedded = false, onClose, initialTheme = "light" 
     </section>
   );
   return (
-    <div lang="zh-CN" data-theme={theme} role={isExtension && !embedded ? "main" : undefined}
-      className={isExtension ? "extension-shell" + (embedded ? " embedded-shell" : "") : "web-shell"}>
+    <ReadingThemeShell embedded={embedded} initialTheme={initialTheme} onError={setError}>
       {!isExtension && (
         <>
           <header className="site-header">
@@ -1585,6 +1563,6 @@ export default function App({ embedded = false, onClose, initialTheme = "light" 
         {toast && <Check size={15} aria-hidden="true" />}
         {toast}
       </div>
-    </div>
+    </ReadingThemeShell>
   );
 }
