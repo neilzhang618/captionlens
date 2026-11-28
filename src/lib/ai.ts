@@ -1,3 +1,5 @@
+import { requireSecureServiceUrl, serviceRequestUrl } from "./service-security";
+
 export type AISettings = { url: string; apiKey: string; model: string };
 export const aiSettingsKey = "aiSettings:v1";
 export const emptyAISettings: AISettings = { url: "", apiKey: "", model: "" };
@@ -9,6 +11,7 @@ export function normalizeAISettings(value: AISettings): AISettings {
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
     decodeURIComponent(url.hostname).includes("*"))
     throw new Error("AI 服务地址不可包含账号、查询参数、片段或通配符。");
+  requireSecureServiceUrl(url);
   const rawPath = url.pathname.replace(/\/+$/, "");
   let path = rawPath.replace(/\/chat\/completions$/, "");
   if (!path && !rawPath) path = "/v1";
@@ -35,11 +38,14 @@ export function sameAISettings(a: AISettings, b: AISettings) {
 }
 
 export async function aiFetch(settings: AISettings, path: string, init: RequestInit = {}) {
+  settings = normalizeAISettings(settings);
+  if (!settings.url) throw new Error("请先填写 AI 服务地址。");
+  const target = serviceRequestUrl(settings.url.replace(/\/chat\/completions$/, ""), path);
   const headers = new Headers(init.headers);
   if (settings.apiKey) headers.set("Authorization", "Bearer " + settings.apiKey);
   let response: Response;
   try {
-    response = await fetch(settings.url.replace(/\/chat\/completions$/, "") + path, { ...init, headers, credentials: "omit", redirect: "error",
+    response = await fetch(target, { ...init, headers, credentials: "omit", redirect: "error",
       signal: init.signal ?? AbortSignal.timeout(12000) });
   } catch {
     if (init.signal?.aborted) throw init.signal.reason;

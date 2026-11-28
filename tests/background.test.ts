@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptySettings, settingsKey, type Transcription, type TranscribeSettings } from "../src/lib/transcribe";
 import type { VideoSource } from "../src/types";
+import { aiSettingsKey, emptyAISettings } from "../src/lib/ai";
 
 const cache = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("../src/lib/transcribe-db", () => ({ getTranscription: cache.get }));
@@ -50,6 +51,40 @@ describe("中断的缓存同步仍可离线读取", () => {
   const read = (regenerate = false) => new Promise<Reply>(resolve => {
     messageListener({ type: "transcribe", source, refresh: true, regenerate },
       { id: "review", url: "chrome-extension://review/sidepanel.html" }, resolve);
+  });
+  it.each(["ready", "running"] as const)("旧远程 HTTP 配置不阻断 %s 缓存，也不能用于重新生成", async status => {
+    cache.get.mockResolvedValue({ ...saved, status });
+    storageGet.mockResolvedValue({ [settingsKey]: { url: "http://service.test", apiKey: "fixture-hidden-key" } });
+    const result = await read();
+    expect(result).toMatchObject({ ok: true, data: { status: "ready", cues: saved.cues, version: "proofread" } });
+    expect(result.data?.proofreadingError).toContain("HTTPS");
+    expect(JSON.stringify(result)).not.toContain("fixture-hidden-key");
+    const forced = await read(true);
+    expect(forced).toMatchObject({ ok: false });
+    expect(forced.error).toContain("HTTPS");
+    expect(JSON.stringify(forced)).not.toContain("fixture-hidden-key");
+    expect(contains).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(getContexts).not.toHaveBeenCalled();
+  });
+  it.each(["http://service.test", "invalid", "https://fixture-hidden-key@service.test"])("无缓存时拒绝无效旧配置且不外发：%s", async url => {
+    cache.get.mockResolvedValue(undefined);
+    storageGet.mockResolvedValue({ [settingsKey]: { url, apiKey: "fixture-hidden-key" } });
+    const result = await read();
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("配置不可用");
+    expect(JSON.stringify(result)).not.toContain("fixture-hidden-key");
+    expect(contains).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(getContexts).not.toHaveBeenCalled();
+  });
+  it("存储读取失败时仍可降级为可用缓存", async () => {
+    cache.get.mockResolvedValue(saved);
+    storageGet.mockRejectedValue(new Error("fixture-hidden-key"));
+    const result = await read();
+    expect(result).toMatchObject({ ok: true, data: { status: "ready", cues: saved.cues } });
+    expect(JSON.stringify(result)).not.toContain("fixture-hidden-key");
+    expect(sendMessage).not.toHaveBeenCalled();
   });
   it.each(["disabled", "changed", "revoked"])("服务%s时返回已校对缓存，确认重新生成仍受配置和权限检查", async reason => {
     cache.get.mockResolvedValue(saved);
@@ -135,5 +170,35 @@ describe("转写设置变更分发", () => {
     save(original);
     await flush();
     expect(sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  { key: settingsKey, target: "transcriber", empty: emptySettings },
+  { key: aiSettingsKey, target: "summarizer", empty: emptyAISettings },
+])("无效 $target 设置变更仍取消旧任务", ({ key, target, empty }) => {
+  it.each(["http://service.test", "invalid", "https://fixture-hidden-key@service.test"])(
+    "invalid latest settings notify with empty settings: %s", async url => {
+      getContexts.mockResolvedValue([{}]);
+      changed({ [key]: { newValue: { url, apiKey: "fixture-hidden-key", model: "fixture-model" } } }, "local");
+      await flush();
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ target, type: "settingsChanged", settings: empty });
+      expect(JSON.stringify(sendMessage.mock.calls)).not.toContain("fixture-hidden-key");
+    },
+  );
+  it.each([true, false])("ignores invalid obsolete event regardless of completion order: %s", async newestFirst => {
+    const older = deferred<object[]>();
+    const newer = deferred<object[]>();
+    getContexts.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    changed({ [key]: { newValue: { url: "http://service.test", apiKey: "fixture-hidden-key", model: "fixture-model" } } }, "local");
+    const latest = { url: "https://latest.test", apiKey: "", model: "fixture-model" };
+    changed({ [key]: { newValue: latest } }, "local");
+    (newestFirst ? newer : older).resolve([{}]);
+    await flush();
+    expect(sendMessage).toHaveBeenCalledTimes(newestFirst ? 1 : 0);
+    (newestFirst ? older : newer).resolve([{}]);
+    await flush();
+    expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ target, type: "settingsChanged",
+      settings: { ...latest, url: target === "summarizer" ? "https://latest.test/v1" : latest.url } });
   });
 });

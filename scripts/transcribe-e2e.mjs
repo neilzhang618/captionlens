@@ -85,6 +85,27 @@ try {
   const id = new URL(worker.url()).host;
   const options = await context.newPage();
   await options.goto("chrome-extension://" + id + "/options.html");
+  await test("远程 HTTP 在授权和保存前被拒绝，自动上传与校对告知可见", async () => {
+    const before = await worker.evaluate(() => chrome.permissions.getAll());
+    await options.locator("#service-key").fill("fixture-private-key");
+    for (const [index, action] of ["读取转写模型", "测试连接", "保存设置"].entries()) {
+      await options.getByLabel("转写服务地址", { exact: true }).fill("http://private" + index + ".example.com/v1");
+      await options.getByRole("alert").waitFor({ state: "hidden" });
+      await options.getByRole("button", { name: action, exact: true }).click();
+      const alert = options.getByRole("alert").filter({ hasText: "HTTPS" });
+      await alert.waitFor();
+      assert(!(await alert.innerText()).includes("fixture-private-key"));
+      assert.deepEqual(await worker.evaluate(() => chrome.permissions.getAll()), before);
+      assert.equal(await worker.evaluate(() => chrome.storage.local.get("transcribeSettings:v1").then(value => value["transcribeSettings:v1"])), undefined);
+    }
+    const disclosure = options.locator('section[aria-labelledby="settings-title"] .intro');
+    assert(await disclosure.isVisible());
+    assert((await disclosure.innerText()).includes("自动"));
+    assert((await disclosure.innerText()).includes("上传"));
+    assert((await disclosure.innerText()).includes("校对模型服务"));
+    assert(await options.locator("#key-help").isVisible());
+    assert((await options.locator("#key-help").innerText()).includes("不提供加密存储保证"));
+  });
   await test("选项页测试连接、可选 key、保存与重新打开", async () => {
     // Chromium percent-encodes '*' in URL.hostname; Node's URL does not.
     for (const url of ["https://*/", "https://%2A/", "http://*.example.com"]) {

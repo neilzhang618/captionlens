@@ -28,7 +28,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     void (async () => {
       const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
       if (revision !== aiSettingsRevision || !contexts.length) return;
-      const settings = normalizeAISettings(changes[aiSettingsKey].newValue ?? emptyAISettings);
+      let settings: AISettings;
+      try { settings = normalizeAISettings(changes[aiSettingsKey].newValue ?? emptyAISettings); }
+      catch { settings = { ...emptyAISettings }; }
       await chrome.runtime.sendMessage({ target: "summarizer", type: "settingsChanged", settings });
     })().catch(() => {});
   }
@@ -39,7 +41,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     // Concurrent queries can finish out of order. An obsolete event must not
     // cancel a task that already uses the latest saved settings.
     if (revision !== settingsRevision || !contexts.length) return;
-    const settings = normalizeSettings(changes[settingsKey].newValue ?? emptySettings);
+    let settings: TranscribeSettings;
+    try { settings = normalizeSettings(changes[settingsKey].newValue ?? emptySettings); }
+    catch { settings = { ...emptySettings }; }
     await chrome.runtime.sendMessage({ target: "transcriber", type: "settingsChanged", settings });
   })().catch(() => {});
 });
@@ -192,7 +196,13 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
       cached?.status === "running" && cached.refreshingCache && cached.cues?.length
         ? { ...cached, status: "ready" as const, refreshingCache: false, message: "已使用缓存字幕" } : undefined;
     if (!request.regenerate && (cached?.status === "ready" && !request.refresh || cached?.status === "error" && cached.cues?.length && !request.retry)) return cached;
-    const settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+    let settings: TranscribeSettings;
+    try {
+      settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+    } catch {
+      if (usableCache && !request.regenerate) return { ...usableCache, proofreadingError: "转写配置不可用，已保留缓存字幕；请在扩展选项中检查服务地址（远程服务必须 HTTPS）。" };
+      throw new Error("转写配置不可用，请在扩展选项中重新保存安全的服务地址（远程服务必须 HTTPS）。");
+    }
     if (usableCache && !request.regenerate && (!settings.url || usableCache.endpoint !== settings.url || usableCache.protocol === "openai")) return usableCache;
     if (!settings.url) return { key, status: "disabled", updatedAt: Date.now(), message: request.regenerate ? "请先配置转写服务，再重新生成字幕。" : "未找到网页字幕。可配置转写服务，或导入字幕文件。" };
     if (settings.url && !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] })) {

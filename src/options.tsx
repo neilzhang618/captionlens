@@ -14,6 +14,7 @@ function Options() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!isExtension) { setLoaded(true); return; }
     void readLocal(settingsKey, emptySettings).then(value => { setSettings(value); setLoaded(true); })
       .catch(() => setError("无法读取已保存的设置，请重新打开本页。"));
   }, []);
@@ -26,10 +27,11 @@ function Options() {
     setError(""); setMessage("");
     try {
       const value = normalizeSettings(settings);
+      if (!isExtension) throw new Error("请在 Chrome 扩展的选项页配置转写连接；预览页不会保存服务凭据。");
       if (action !== "save" && !value.url) throw new Error("请先填写转写服务地址。");
       setBusy(action);
       // Request only the configured host, directly inside the button gesture.
-      if (isExtension && value.url && !await chrome.permissions.request({ origins: [serviceOrigin(value.url)] }))
+      if (value.url && !await chrome.permissions.request({ origins: [serviceOrigin(value.url)] }))
         throw new Error("未获得该服务的访问权限，设置尚未保存。");
       if (action === "save") {
         await writeLocal(settingsKey, value);
@@ -54,17 +56,17 @@ function Options() {
     <section aria-labelledby="settings-title">
       <p className="eyebrow">字幕 · 自动转写</p>
       <h1 id="settings-title">让没有字幕的视频，也能阅读。</h1>
-      <p className="intro">优先读取网页字幕；没有可读字幕时，将视频音频发送到指定服务生成字幕。转写结果保存在此浏览器，刷新页面无需重新转写。</p>
+      <p className="intro">保存非空地址即启用自动转写：字幕栏打开且没有可读网页字幕时，会自动下载视频音频并将音频文件与模型 ID 上传到指定转写服务，无需逐次确认。转写结果缓存在当前浏览器。若 Local Transcribe 已配置 AI 校对，转写完成后还会自动请求校对，由该服务按其配置将字幕发送给校对模型服务；它可能是另一家远程服务，请先在 Local Transcribe 中确认接收方与数据处理规则。</p>
       <form onSubmit={event => { event.preventDefault(); void act("save"); }}>
         <fieldset disabled={!loaded || !!busy}>
           <label htmlFor="service-url">转写服务地址</label>
           <input id="service-url" type="url" placeholder="http://127.0.0.1:43187" value={settings.url} autoComplete="off" spellCheck={false}
             aria-describedby="url-help" onChange={event => change("url", event.target.value)} />
-          <p id="url-help" className="hint">支持本地或远程 Local Transcribe，以及提供分段时间戳的 OpenAI 兼容转写 API。留空并保存可关闭自动转写。</p>
+          <p id="url-help" className="hint">支持 Local Transcribe 与提供分段时间戳的 OpenAI 兼容转写 API。远程地址必须 HTTPS；HTTP 仅允许 localhost、127.0.0.0/8 或 [::1] 回环地址。留空并保存可关闭自动转写。</p>
           <label htmlFor="service-key">API key <span className="optional">可选</span></label>
           <input id="service-key" type="password" autoComplete="new-password" spellCheck={false} placeholder="无需鉴权时留空" value={settings.apiKey}
             aria-describedby="key-help" onChange={event => change("apiKey", event.target.value)} />
-          <p id="key-help" className="hint">仅保存在此浏览器，不同步；以 Bearer 方式发送给所配置服务。</p>
+          <p id="key-help" className="hint">API key 保存在当前浏览器的扩展本地存储，不同步，但不提供加密存储保证；读取模型、测试连接和转写请求均以 Bearer 方式发送给指定服务。回环 HTTP 仍是明文连接。</p>
           <label htmlFor="service-model">转写模型 <span className="optional">可选</span></label>
           <input id="service-model" list="transcribe-models" placeholder="留空使用默认；也可选择或填写模型 ID" value={settings.model ?? ""} autoComplete="off" spellCheck={false}
             aria-describedby="model-help model-default" onChange={event => change("model", event.target.value)} />
@@ -83,7 +85,7 @@ function Options() {
       {error && <p role="alert" className="options-error">{error}</p>}
     </section>
     <AIOptions />
-    <footer>仅为你填写的服务申请访问权限。点击生成总结时才发送标题与字幕，本机缓存最近使用的 20 份总结。</footer>
+    <footer>读取模型、测试和保存会为填写的服务主机申请访问权限；授权覆盖该主机的全部路径和端口。测试或读取模型不保存表单配置，但授权会保留；更换地址或关闭连接不会自动撤销旧授权，可在 Chrome 扩展管理中检查。生成或重新生成总结时，会发送视频标题、视频地址、带时间戳的当前字幕及逐条时间链接到 AI 服务；其他网站的视频地址可能保留查询参数。自动校对是转写服务的另一路径，不受「点击生成总结」限制。本机缓存最近使用的 20 份总结。</footer>
   </main>;
 }
 createRoot(document.getElementById("root")!).render(<Options />);

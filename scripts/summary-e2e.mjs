@@ -104,6 +104,27 @@ try {
     assert.equal(requests.length, 0);
     assert(await first.host.getByRole("alert").filter({ hasText: "配置 AI" }).isVisible());
   });
+  await test("AI rejects remote HTTP before permission or persistence and discloses the complete payload", async () => {
+    const before = await worker.evaluate(() => chrome.permissions.getAll());
+    await ai.getByLabel("AI API key", { exact: false }).fill("fixture-private-key");
+    await ai.getByLabel("总结模型", { exact: true }).fill("fixture-text");
+    for (const [index, action] of ["读取模型", "测试 AI 连接", "保存 AI 设置"].entries()) {
+      await ai.getByLabel("AI 服务地址", { exact: true }).fill("http://private" + index + ".example.com/v1");
+      await ai.getByRole("alert").waitFor({ state: "hidden" });
+      await ai.getByRole("button", { name: action, exact: true }).click();
+      const alert = ai.getByRole("alert").filter({ hasText: "HTTPS" });
+      await alert.waitFor();
+      assert(!(await alert.innerText()).includes("fixture-private-key"));
+      assert.deepEqual(await worker.evaluate(() => chrome.permissions.getAll()), before);
+      assert.equal(await worker.evaluate(() => chrome.storage.local.get("aiSettings:v1").then(value => value["aiSettings:v1"])), undefined);
+    }
+    assert(await ai.locator(".intro").isVisible());
+    const disclosure = await ai.locator(".intro").innerText();
+    for (const field of ["视频标题", "视频地址", "时间戳", "时间链接", "Local Transcribe"]) assert(disclosure.includes(field));
+    assert(await ai.locator("#ai-key-help").isVisible());
+    assert((await ai.locator("#ai-key-help").innerText()).includes("不提供加密存储保证"));
+    assert.equal(requests.length, 0);
+  });
   await test("options configure a private connection, list/test the model and persist independently", async () => {
     await ai.getByLabel("AI 服务地址", { exact: true }).fill(endpoint + "/v1/chat/completions");
     await ai.getByLabel("AI API key", { exact: false }).fill("fixture-key");

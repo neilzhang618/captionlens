@@ -5,6 +5,7 @@ import Markdown from "react-markdown";
 import { aiServiceOrigin, chatCompletion, emptyAISettings, listAIModels, normalizeAISettings } from "../src/lib/ai";
 import { parseSummary, summaryKey, summaryMarkdown, summaryMessages, validateSummaryInput, type SummaryInput } from "../src/lib/summary";
 import { resolveSummaryLink, summaryTimeLink, summaryVideoUrl } from "../src/lib/summary-links";
+import { AIOptions } from "../src/components/AIOptions";
 
 const input: SummaryInput = { document: "bilibili:video:part1", title: "示例", cues: [
   { start: 0, end: 5, text: "开场" }, { start: 135.25, end: 142, text: "关键观点" },
@@ -14,6 +15,14 @@ const settings = { url: "https://ai.test/proxy/v1", apiKey: "fixture-only-key", 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("AI connection", () => {
+  it("discloses summary payload, separate automatic proofreading and storage limitations", () => {
+    const markup = renderToStaticMarkup(createElement(AIOptions));
+    expect(markup).toContain("带时间戳的当前字幕和逐条时间链接");
+    expect(markup).toContain("查询参数");
+    expect(markup).toContain("不控制 Local Transcribe 的自动校对");
+    expect(markup).toContain("不提供加密存储保证");
+    expect(markup).toContain("远程地址必须 HTTPS");
+  });
   it.each([
     ["https://ai.test/", "https://ai.test/v1"],
     ["https://ai.test/proxy/v1/", "https://ai.test/proxy/v1"],

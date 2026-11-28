@@ -1,0 +1,4 @@
+interface:
+  display_name: "CaptionLens Release"
+  short_description: "Prepare, verify, and publish CaptionLens releases safely"
+  default_prompt: "Use $captionlens-release to prepare a CaptionLens release and report which commit, upload, review, and publication actions are authorized."

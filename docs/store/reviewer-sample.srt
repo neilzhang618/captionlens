@@ -1,0 +1,11 @@
+1
+00:00:00,000 --> 00:00:03,000
+Welcome to the CaptionLens review sample.
+
+2
+00:00:03,000 --> 00:00:06,000
+Search for review and bookmark this subtitle.
+
+3
+00:00:06,000 --> 00:00:09,000
+Export these subtitles to finish the import test.

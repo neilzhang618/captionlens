@@ -1,6 +1,7 @@
 import type { Cue, VideoSource } from "../types";
 import { documentKey } from "./bookmarks";
 import { normalizeCues, parseCaptions } from "./captions";
+import { requireSecureServiceUrl, serviceRequestUrl } from "./service-security";
 
 // Older saved settings have no model; an empty model preserves that default.
 export type TranscribeSettings = { url: string; apiKey: string; model?: string };
@@ -35,6 +36,7 @@ export function normalizeSettings(value: TranscribeSettings): TranscribeSettings
     throw new Error("服务地址只支持 HTTP / HTTPS，不可包含用户名、密码、查询参数或片段。");
   // Chromium serializes '*' as '%2A', unlike Node's URL implementation.
   if (decodeURIComponent(url.hostname).includes("*")) throw new Error("请填写具体的服务主机，不支持通配地址。");
+  requireSecureServiceUrl(url);
   url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/v1\/audio\/transcriptions$/, "").replace(/\/v1$/, "");
   const apiKey = value.apiKey.trim();
   if (/[\r\n]/.test(apiKey)) throw new Error("API key 不可包含换行。");
@@ -78,11 +80,14 @@ export class ServiceRequestError extends Error {
 }
 
 export async function serviceFetch(settings: TranscribeSettings, path: string, init: RequestInit = {}, expectedStatuses: number[] = []) {
+  settings = normalizeSettings(settings);
+  if (!settings.url) throw new Error("请先填写转写服务地址。");
+  const target = serviceRequestUrl(settings.url, path);
   const headers = new Headers(init.headers);
   if (settings.apiKey) headers.set("Authorization", "Bearer " + settings.apiKey);
   let response: Response;
   try {
-    response = await fetch(settings.url + path, { ...init, headers, credentials: "omit", redirect: "error",
+    response = await fetch(target, { ...init, headers, credentials: "omit", redirect: "error",
       signal: init.signal ?? AbortSignal.timeout(12000) });
   } catch {
     throw new Error("无法连接转写服务，请检查地址、网络、访问权限和服务是否运行。");
