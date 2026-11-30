@@ -122,7 +122,8 @@ try {
     const disclosure = await ai.locator(".intro").innerText();
     for (const field of ["视频标题", "视频地址", "时间戳", "时间链接", "Local Transcribe"]) assert(disclosure.includes(field));
     assert(await ai.locator("#ai-key-help").isVisible());
-    assert((await ai.locator("#ai-key-help").innerText()).includes("不提供加密存储保证"));
+    const keyDisclosure = await ai.locator("#ai-key-help").innerText();
+    for (const field of ["AES-GCM", "chrome.storage.local", "不可导出的 CryptoKey", "扩展 IndexedDB", "跨重启自动解密", "不使用 Chrome 同步存储", "解密失败时暂停连接", "不是系统钥匙串保障"]) assert(keyDisclosure.includes(field));
     assert.equal(requests.length, 0);
   });
   await test("options configure a private connection, list/test the model and persist independently", async () => {
@@ -138,6 +139,9 @@ try {
     await options.reload();
     await until(async () => await ai.getByLabel("总结模型", { exact: true }).inputValue() === "fixture-text");
     assert.equal(await ai.getByLabel("AI 服务地址", { exact: true }).inputValue(), endpoint + "/v1");
+    assert.equal(await ai.getByLabel("AI API key", { exact: false }).inputValue(), "fixture-key");
+    const persisted = await worker.evaluate(() => chrome.storage.local.get(null));
+    assert(!JSON.stringify(persisted).includes("fixture-key"));
     assert.equal(await options.getByLabel("转写服务地址", { exact: true }).inputValue(), "");
     const forbidden = await options.evaluate(() => chrome.runtime.sendMessage({ type: "aiSettings" }));
     assert.equal(forbidden.ok, false);
@@ -353,6 +357,37 @@ try {
     assert.equal(states.length, 20);
     assert(states.every(state => state !== "running"));
     assert.equal(requests.length, before, "Interrupted tasks must not be automatically resubmitted");
+  });
+  await test("clearing credentials immediately disables each saved connection and survives reload", async () => {
+    const before = requests.length;
+    const transcriptionBefore = await worker.evaluate(() => chrome.storage.local.get("transcribeSettings:v1"));
+    const clearAI = ai.getByRole("button", { name: "清除 AI 密钥并停用连接", exact: true });
+    assert.equal(await clearAI.isEnabled(), true);
+    await ai.getByLabel("AI 服务地址", { exact: true }).fill("invalid URL");
+    await ai.getByLabel("总结模型", { exact: true }).fill("");
+    await clearAI.click();
+    await ai.getByRole("status").filter({ hasText: "已清除保存的 AI 密钥并停用连接" }).waitFor();
+    assert.deepEqual(await worker.evaluate(() => chrome.storage.local.get("transcribeSettings:v1")), transcriptionBefore);
+    await options.reload();
+    await until(async () => await clearAI.isEnabled());
+    for (const label of ["AI 服务地址", "总结模型"]) assert.equal(await ai.getByLabel(label, { exact: true }).inputValue(), "");
+    assert.equal(await ai.getByLabel("AI API key", { exact: false }).inputValue(), "");
+    const savedAI = await worker.evaluate(() => chrome.storage.local.get("aiSettings:v1"));
+    assert.equal(savedAI["aiSettings:v1"].url, "");
+    assert(!JSON.stringify(savedAI).includes("fixture-key"));
+    await options.getByLabel("转写服务地址", { exact: true }).fill(endpoint);
+    await options.getByLabel("API key", { exact: false }).first().fill("fixture-transcribe-key");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存。" }).waitFor();
+    await options.getByRole("button", { name: "清除转写密钥并停用连接", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已清除保存的转写密钥并停用连接" }).waitFor();
+    assert.deepEqual(await worker.evaluate(() => chrome.storage.local.get("aiSettings:v1")), savedAI);
+    await options.reload();
+    await until(async () => await options.getByRole("button", { name: "清除转写密钥并停用连接", exact: true }).isEnabled());
+    assert.equal(await options.getByLabel("转写服务地址", { exact: true }).inputValue(), "");
+    assert.equal(await options.locator("#service-key").inputValue(), "");
+    assert.equal((await worker.evaluate(() => chrome.storage.local.get("transcribeSettings:v1")))["transcribeSettings:v1"].url, "");
+    assert.equal(requests.length, before);
   });
   assert.deepEqual(errors, []);
   console.log("All " + results.length + " summary E2E scenarios passed.");

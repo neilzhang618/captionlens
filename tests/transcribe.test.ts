@@ -6,7 +6,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("转写配置和缓存标识", () => {
   it("接受本地、远程和路径前缀，兼容 /v1 与完整 endpoint", () => {
-    expect(normalizeSettings({ url: " http://127.0.0.1:43187/ ", apiKey: " key " })).toEqual({ url: "http://127.0.0.1:43187", apiKey: "key", model: "" });
+    expect(normalizeSettings({ url: " http://127.0.0.1:43187/ ", apiKey: " key " })).toEqual({ url: "http://127.0.0.1:43187", apiKey: "key", model: "", apiKeyRequired: true });
     expect(normalizeSettings({ url: "https://service.test/proxy/v1/audio/transcriptions", apiKey: "" }).url).toBe("https://service.test/proxy");
     expect(normalizeSettings({ url: "https://service.test/v1/", apiKey: "" }).url).toBe("https://service.test");
     expect(serviceOrigin("https://service.test:8443/proxy")).toBe("https://service.test/*");
@@ -15,6 +15,16 @@ describe("转写配置和缓存标识", () => {
     expect(() => normalizeSettings({ url, apiKey: "" })).toThrow();
   });
   it("空地址关闭转写并清除密钥和模型", () => expect(normalizeSettings({ url: " ", apiKey: "old", model: "large-v3" })).toEqual({ url: "", apiKey: "", model: "" }));
+  it("规范化保存后清空密钥仍需显式确认无需鉴权", () => {
+    const saved = normalizeSettings(normalizeSettings({ url: "https://service.test", apiKey: " key ", model: "large-v3" }));
+    expect(saved).toEqual({ url: "https://service.test", apiKey: "key", model: "large-v3", apiKeyRequired: true });
+    const cleared = { ...saved, apiKey: " " };
+    expect(() => normalizeSettings(cleared)).toThrow("请重新填写 API key，或明确确认服务无需鉴权。");
+    const confirmed = normalizeSettings({ ...cleared, apiKeyRequired: false });
+    expect(confirmed).toEqual({ url: "https://service.test", apiKey: "", model: "large-v3", apiKeyRequired: false });
+    expect(normalizeSettings(confirmed)).toEqual(confirmed);
+    expect(normalizeSettings({ ...cleared, url: " " })).toEqual({ url: "", apiKey: "", model: "" });
+  });
   it("旧配置与空模型保留默认行为，显式模型去掉首尾空格", () => {
     expect(transcriptionModel(normalizeSettings({ url: "https://service.test", apiKey: "" }))).toBe("whisper-1");
     expect(transcriptionModel({ model: " " })).toBe("whisper-1");

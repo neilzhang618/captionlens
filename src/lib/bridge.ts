@@ -7,6 +7,8 @@ export async function send<T>(message: unknown): Promise<T> {
   return reply.data as T;
 }
 export async function readLocal<T>(key: string, fallback: T): Promise<T> {
+  if (isExtension && (key === "transcribeSettings:v1" || key === "aiSettings:v1"))
+    return send<T>({ type: "readConnection", key });
   if (isExtension)
     return (await chrome.storage.local.get(key))[key] ?? fallback;
   try {
@@ -16,6 +18,10 @@ export async function readLocal<T>(key: string, fallback: T): Promise<T> {
   }
 }
 export async function writeLocal(key: string, value: unknown): Promise<void> {
+  if (isExtension && (key === "transcribeSettings:v1" || key === "aiSettings:v1")) {
+    await send({ type: "saveConnection", key, settings: value });
+    return;
+  }
   if (isExtension) await chrome.storage.local.set({ [key]: value });
   else localStorage.setItem(key, JSON.stringify(value));
 }

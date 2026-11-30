@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { setConnectionFixture } from "./connection-fixture.mjs";
 import { build } from "esbuild";
 import { createServer } from "node:http";
 import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -57,7 +58,7 @@ try {
   context = await chromium.launchPersistentContext(resolve(temporary, "profile"), { channel: "chromium", headless: true,
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension] });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
-  await worker.evaluate(url => chrome.storage.local.set({ "transcribeSettings:v1": { url, apiKey: "" } }), endpoint);
+  await setConnectionFixture(worker, "transcribeSettings:v1", { url: endpoint, apiKey: "" });
   const trackRequests = [];
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
@@ -112,7 +113,7 @@ try {
     await row.getByRole("button", { name: "收藏第 1 句", exact: true }).click();
     await row.getByRole("button", { name: "取消收藏第 1 句", exact: true }).waitFor();
     const before = trackRequests.length;
-    await worker.evaluate(url => chrome.storage.local.set({ "transcribeSettings:v1": { url, apiKey: "changed-key" } }), endpoint);
+    await setConnectionFixture(worker, "transcribeSettings:v1", { url: endpoint, apiKey: "changed-key" });
     // Negative assertion: allow the cross-context storage notification to arrive.
     await page.waitForTimeout(300);
     assert.equal(trackRequests.length, before);

@@ -20,8 +20,16 @@ describe("AI connection", () => {
     expect(markup).toContain("带时间戳的当前字幕和逐条时间链接");
     expect(markup).toContain("查询参数");
     expect(markup).toContain("不控制 Local Transcribe 的自动校对");
-    expect(markup).toContain("不提供加密存储保证");
+    for (const disclosure of ["AES-GCM", "chrome.storage.local", "不可导出的 CryptoKey", "扩展 IndexedDB", "跨重启自动解密", "不使用 Chrome 同步存储", "缺少解密密钥或解密失败时暂停连接", "旧明文", "storage.session", "不降级为明文保存或无密钥请求", "不是系统钥匙串保障", "profile、设备或可信扩展上下文被攻陷"]) {
+      expect(markup).toContain(disclosure);
+    }
+    expect(markup).not.toContain("重启浏览器、停用或重新加载扩展后需重新填写");
     expect(markup).toContain("远程地址必须 HTTPS");
+  });
+  it("keeps the clear-and-disable action unavailable until settings load", () => {
+    const markup = renderToStaticMarkup(createElement(AIOptions));
+    expect(markup).toContain("清除 AI 密钥并停用连接");
+    expect(markup).toMatch(/<fieldset disabled=""/);
   });
   it.each([
     ["https://ai.test/", "https://ai.test/v1"],
@@ -41,6 +49,16 @@ describe("AI connection", () => {
     expect(aiServiceOrigin("http://127.0.0.1:8000/proxy/v1")).toBe("http://127.0.0.1/*");
     expect(normalizeAISettings({ ...settings, url: " " })).toEqual(emptyAISettings);
     expect(() => normalizeAISettings({ ...settings, apiKey: "a\nb" })).toThrow();
+  });
+  it("requires explicit confirmation before clearing a normalized connection's key", () => {
+    const saved = normalizeAISettings(normalizeAISettings({ ...settings, apiKey: " fixture-only-key " }));
+    expect(saved).toEqual({ ...settings, apiKeyRequired: true });
+    const cleared = { ...saved, apiKey: " " };
+    expect(() => normalizeAISettings(cleared)).toThrow("请重新填写 API key，或明确确认服务无需鉴权。");
+    const confirmed = normalizeAISettings({ ...cleared, apiKeyRequired: false });
+    expect(confirmed).toEqual({ ...settings, apiKey: "", apiKeyRequired: false });
+    expect(normalizeAISettings(confirmed)).toEqual(confirmed);
+    expect(normalizeAISettings({ ...cleared, url: " " })).toEqual(emptyAISettings);
   });
   it("lists models and supports manually entered IDs", async () => {
     const fetch = vi.fn(async () => Response.json({ data: [{ id: "custom" }, null, { id: "custom" }, { id: 2 }] }));

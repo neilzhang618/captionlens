@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { setConnectionFixture } from "./connection-fixture.mjs";
 import { createServer } from "node:http";
 import { mkdtemp, rm, readFile, mkdir, writeFile, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -81,9 +82,9 @@ async function confirmRefresh(page, accept) {
 try {
   context = await chromium.launchPersistentContext(profile, { channel: "chromium", headless: true,
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--enable-unsafe-extension-debugging"] });
-  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+  let worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   const id = new URL(worker.url()).host;
-  const options = await context.newPage();
+  let options = await context.newPage();
   await options.goto("chrome-extension://" + id + "/options.html");
   await test("远程 HTTP 在授权和保存前被拒绝，自动上传与校对告知可见", async () => {
     const before = await worker.evaluate(() => chrome.permissions.getAll());
@@ -104,7 +105,7 @@ try {
     assert((await disclosure.innerText()).includes("上传"));
     assert((await disclosure.innerText()).includes("校对模型服务"));
     assert(await options.locator("#key-help").isVisible());
-    assert((await options.locator("#key-help").innerText()).includes("不提供加密存储保证"));
+    assert((await options.locator("#key-help").innerText()).includes("AES-GCM"));
   });
   await test("选项页测试连接、可选 key、保存与重新打开", async () => {
     // Chromium percent-encodes '*' in URL.hostname; Node's URL does not.
@@ -133,7 +134,7 @@ try {
     assert(!permissions.origins.includes("http://*/*") && !permissions.origins.includes("https://*/*"));
   });
   await test("旧设置模型留空，读取服务模型与默认值、选择 large-v3 并持久保存", async () => {
-    await worker.evaluate(url => chrome.storage.local.set({ "transcribeSettings:v1": { url, apiKey: "test-key" } }), endpoint);
+    await setConnectionFixture(worker, "transcribeSettings:v1", { url: endpoint, apiKey: "test-key" });
     await options.reload();
     await until(async () => await options.locator("#service-key").inputValue() === "test-key");
     assert.equal(await options.locator("#service-model").inputValue(), "");
@@ -155,6 +156,7 @@ try {
     requiresKey = false;
     rejectOrigin = true;
     await options.locator("#service-key").fill("");
+    await options.getByRole("button", { name: "确认此服务无需 API key", exact: true }).click();
     await options.getByRole("button", { name: "测试连接" }).click();
     await options.getByRole("alert").filter({ hasText: "Origin" }).waitFor();
     assert((await options.getByRole("alert").innerText()).includes("--allow-origin chrome-extension://" + id));
@@ -256,7 +258,7 @@ try {
   await test("清空地址关闭新转写，已缓存字幕仍然可读", async () => {
     await options.getByLabel("转写服务地址", { exact: true }).fill("");
     await options.getByRole("button", { name: "保存设置" }).click();
-    await options.getByRole("status").filter({ hasText: "已关闭" }).waitFor();
+    await options.getByRole("status").filter({ hasText: "已清除保存的转写密钥并停用连接" }).waitFor();
     await page.reload();
     await until(async () => await page.locator("#captionlens-embedded .cue").count() === 2);
     const unconfigured = await video("BVdisabled");
@@ -339,6 +341,77 @@ try {
     assert.equal(submissions, before + 1);
     assert.equal(uploadModels.at(-1), "custom-transcriber");
     await sidebar.close();
+  });
+  await test("密钥不以明文落入本地设置，内容脚本不能读取会话区或配置消息", async () => {
+    const persisted = await worker.evaluate(() => chrome.storage.local.get(null));
+    assert(!JSON.stringify(persisted).includes("test-key"));
+    const content = await context.newPage();
+    await content.goto(endpoint);
+    const tabId = await worker.evaluate(url => chrome.tabs.query({}).then(tabs => tabs.find(tab => tab.url === url)?.id), content.url());
+    assert(tabId);
+    const [result] = await worker.evaluate(tabId => chrome.scripting.executeScript({ target: { tabId }, world: "ISOLATED", func: async () => {
+      let blocked = !chrome.storage.session;
+      try { await chrome.storage.session.get(null); } catch { blocked = true; }
+      const read = await chrome.runtime.sendMessage({ type: "readConnection", key: "transcribeSettings:v1" });
+      const write = await chrome.runtime.sendMessage({ type: "saveConnection", key: "transcribeSettings:v1", settings: { url: "", apiKey: "" } });
+      return { blocked, read, write };
+    } }), tabId);
+    assert.equal(result.result.blocked, true);
+    assert.equal(result.result.read.ok, false);
+    assert.equal(result.result.write.ok, false);
+    assert(!JSON.stringify(result.result).includes("test-key"));
+    await content.close();
+  });
+  await test("真实浏览器重启后转写与AI密钥自动解密且不依赖session", async () => {
+    await options.locator("#service-key").fill("test-key");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    await setConnectionFixture(worker, "aiSettings:v1", { url: endpoint, model: "fixture-chat", apiKey: "synthetic-ai-restart-key" });
+    await worker.evaluate(() => chrome.storage.session.clear());
+    await context.close();
+    context = await chromium.launchPersistentContext(profile, { channel: "chromium", headless: true,
+      args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--enable-unsafe-extension-debugging"] });
+    worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
+    options = await context.newPage();
+    await options.goto("chrome-extension://" + id + "/options.html");
+    await until(async () => await options.locator("#service-key").inputValue() === "test-key");
+    await until(async () => await options.locator("#ai-key").inputValue() === "synthetic-ai-restart-key");
+    await options.getByRole("button", { name: "测试连接", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "连接成功" }).waitFor();
+    assert(!JSON.stringify(await worker.evaluate(() => chrome.storage.local.get(null))).includes("synthetic-ai-restart-key"));
+  });
+  await test("密文损坏后不自动降级无鉴权，必须重填或显式确认", async () => {
+    const before = submissions;
+    await options.locator("#service-key").fill("test-key");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    await worker.evaluate(async () => {
+      const key = "transcribeSettings:v1";
+      const stored = (await chrome.storage.local.get(key))[key];
+      stored.encryptedCredential.ciphertext[0] ^= 1;
+      await chrome.storage.local.set({ [key]: stored });
+    });
+    await options.reload();
+    await options.getByRole("button", { name: "确认此服务无需 API key", exact: true }).waitFor();
+    assert.equal(await options.locator("#service-key").inputValue(), "");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("alert").filter({ hasText: "请重新填写 API key" }).waitFor();
+    assert.equal(submissions, before);
+    await options.getByRole("button", { name: "确认此服务无需 API key", exact: true }).click();
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    assert.equal((await worker.evaluate(() => chrome.storage.local.get("transcribeSettings:v1")))["transcribeSettings:v1"].apiKeyRequired, false);
+  });
+  await test("同一设置页保存后再清空密钥，仍必须显式确认无鉴权", async () => {
+    await options.locator("#service-key").fill("test-key");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
+    await options.locator("#service-key").fill("");
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("alert").filter({ hasText: "请重新填写 API key" }).waitFor();
+    await options.getByRole("button", { name: "确认此服务无需 API key", exact: true }).click();
+    await options.getByRole("button", { name: "保存设置", exact: true }).click();
+    await options.getByRole("status").filter({ hasText: "已保存" }).waitFor();
   });
   await test("设置页桌面与窄屏通过 WCAG A/AA 检查且无横向溢出", async () => {
     for (const width of [1000, 350]) {

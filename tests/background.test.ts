@@ -5,6 +5,13 @@ import { aiSettingsKey, emptyAISettings } from "../src/lib/ai";
 
 const cache = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("../src/lib/transcribe-db", () => ({ getTranscription: cache.get }));
+vi.mock("../src/lib/connection-storage", () => ({
+  connectionKeys: [settingsKey, aiSettingsKey],
+  secretKey: (key: string) => "connectionSecret:" + key,
+  initializeConnectionStorage: async () => {},
+  readConnection: async (key: string) => (await storageGet(key))[key] ?? (key === settingsKey ? emptySettings : emptyAISettings),
+  saveConnection: vi.fn(),
+}));
 
 type StorageListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
 function deferred<T>() {
@@ -29,8 +36,15 @@ beforeEach(async () => {
   storageGet.mockReset();
   contains.mockReset().mockResolvedValue(true);
   cache.get.mockReset();
+  const eventSettings: Record<string, unknown> = {};
   vi.stubGlobal("chrome", {
-    storage: { local: { get: storageGet }, onChanged: { addListener: (listener: StorageListener) => { changed = listener; } } },
+    storage: { local: { get: storageGet }, onChanged: { addListener: (listener: StorageListener) => { changed = (changes, area) => {
+      if (area === "local") {
+        Object.assign(eventSettings, Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.newValue])));
+        storageGet.mockResolvedValue(eventSettings);
+      }
+      listener(changes, area);
+    }; } } },
     permissions: { contains },
     runtime: {
       id: "review", getURL: (path: string) => "chrome-extension://review/" + path,
@@ -103,6 +117,17 @@ describe("中断的缓存同步仍可离线读取", () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+describe("设置消息权限边界", () => {
+  it.each(["https://www.youtube.com/watch?v=fixture", "chrome-extension://review/sidepanel.html", "chrome-extension://review/offscreen.html"])("%s 不能通过设置消息读取或写入密钥", async url => {
+    for (const type of ["readConnection", "saveConnection"]) {
+      const result = await new Promise<Reply>(resolve => messageListener({ type, key: settingsKey, settings: { url: "", apiKey: "synthetic-key" } },
+        { id: "review", url, tab: { id: 1 } as chrome.tabs.Tab, frameId: 0 }, resolve));
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain("synthetic-key");
+    }
+  });
+});
+
 describe("后台转写配置的权限核验", () => {
   const request = () => new Promise<Reply>(resolve => {
     messageListener({ type: "transcribeSettings" }, { id: "review", url: "chrome-extension://review/offscreen.html" }, resolve);
@@ -150,7 +175,7 @@ describe("转写设置变更分发", () => {
       await flush();
       expect(sendMessage).toHaveBeenCalledTimes(1);
       expect(sendMessage).toHaveBeenLastCalledWith({
-        target: "transcriber", type: "settingsChanged", settings: settings ? { model: "", ...settings } : emptySettings,
+        target: "transcriber", type: "settingsChanged", settings: settings ? { model: "", ...settings, apiKeyRequired: !!settings.apiKey } : emptySettings,
       });
     });
   }
@@ -163,7 +188,7 @@ describe("转写设置变更分发", () => {
     pending.resolve([{}]);
     await flush();
     expect(getContexts).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith({ target: "transcriber", type: "settingsChanged", settings: { ...original, model: "" } });
+    expect(sendMessage).toHaveBeenCalledWith({ target: "transcriber", type: "settingsChanged", settings: { ...original, model: "", apiKeyRequired: true } });
   });
   it("没有转写后台时不分发通知", async () => {
     getContexts.mockResolvedValueOnce([]);
@@ -199,6 +224,6 @@ describe.each([
     (newestFirst ? older : newer).resolve([{}]);
     await flush();
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ target, type: "settingsChanged",
-      settings: { ...latest, url: target === "summarizer" ? "https://latest.test/v1" : latest.url } });
+      settings: { ...latest, url: target === "summarizer" ? "https://latest.test/v1" : latest.url, apiKeyRequired: false } });
   });
 });

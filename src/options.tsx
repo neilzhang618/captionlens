@@ -16,27 +16,28 @@ function Options() {
   useEffect(() => {
     if (!isExtension) { setLoaded(true); return; }
     void readLocal(settingsKey, emptySettings).then(value => { setSettings(value); setLoaded(true); })
-      .catch(() => setError("无法读取已保存的设置，请重新打开本页。"));
+      .catch(() => setError("无法读取或解密已保存的设置，连接已暂停，不会改用无密钥请求。本页尚未加载配置，请重新打开后重试；若仍失败，请检查扩展本地存储是否可用。"));
   }, []);
   function change(field: keyof TranscribeSettings, value: string) {
     setSettings(previous => ({ ...previous, [field]: value }));
     if (field !== "model") setCatalog(null);
     setMessage(""); setError("");
   }
-  async function act(action: "test" | "save" | "models") {
+  async function act(action: "test" | "save" | "models" | "clear") {
     setError(""); setMessage("");
     try {
-      const value = normalizeSettings(settings);
+      const value = action === "clear" ? { ...emptySettings } : normalizeSettings(settings);
       if (!isExtension) throw new Error("请在 Chrome 扩展的选项页配置转写连接；预览页不会保存服务凭据。");
-      if (action !== "save" && !value.url) throw new Error("请先填写转写服务地址。");
+      if (action !== "save" && action !== "clear" && !value.url) throw new Error("请先填写转写服务地址。");
       setBusy(action);
       // Request only the configured host, directly inside the button gesture.
       if (value.url && !await chrome.permissions.request({ origins: [serviceOrigin(value.url)] }))
         throw new Error("未获得该服务的访问权限，设置尚未保存。");
-      if (action === "save") {
+      if (action === "save" || action === "clear") {
         await writeLocal(settingsKey, value);
         setSettings(value);
-        setMessage(value.url ? "已保存。没有网页字幕时将自动转写；已缓存的字幕会直接复用。" : "已关闭自动转写；已缓存的字幕仍可使用。");
+        setCatalog(null);
+        setMessage(value.url ? "已保存。没有网页字幕时将自动转写；已缓存的字幕会直接复用。" : "已清除保存的转写密钥并停用连接；已缓存的字幕仍可使用，主机授权未撤销，已发送请求和服务端任务不保证撤回。");
       } else if (action === "models") {
         setCatalog(null);
         if (!isExtension) throw new Error("请在 Chrome 扩展的选项页读取模型。");
@@ -56,7 +57,7 @@ function Options() {
     <section aria-labelledby="settings-title">
       <p className="eyebrow">字幕 · 自动转写</p>
       <h1 id="settings-title">让没有字幕的视频，也能阅读。</h1>
-      <p className="intro">保存非空地址即启用自动转写：字幕栏打开且没有可读网页字幕时，会自动下载视频音频并将音频文件与模型 ID 上传到指定转写服务，无需逐次确认。转写结果缓存在当前浏览器。若 Local Transcribe 已配置 AI 校对，转写完成后还会自动请求校对，由该服务按其配置将字幕发送给校对模型服务；它可能是另一家远程服务，请先在 Local Transcribe 中确认接收方与数据处理规则。</p>
+      <p className="intro">保存非空地址即启用自动转写：字幕栏打开且没有可读网页字幕时，会自动下载视频音频并将音频文件与模型 ID 上传到指定转写服务，无需逐次确认。密钥默认在本机加密记住，重启浏览器后自动解密使用；缺少解密密钥或解密失败时暂停连接，不会改用无密钥请求。转写结果缓存在当前浏览器。若 Local Transcribe 已配置 AI 校对，转写完成后还会自动请求校对，由该服务按其配置将字幕发送给校对模型服务；它可能是另一家远程服务，请先在 Local Transcribe 中确认接收方与数据处理规则。</p>
       <form onSubmit={event => { event.preventDefault(); void act("save"); }}>
         <fieldset disabled={!loaded || !!busy}>
           <label htmlFor="service-url">转写服务地址</label>
@@ -66,7 +67,8 @@ function Options() {
           <label htmlFor="service-key">API key <span className="optional">可选</span></label>
           <input id="service-key" type="password" autoComplete="new-password" spellCheck={false} placeholder="无需鉴权时留空" value={settings.apiKey}
             aria-describedby="key-help" onChange={event => change("apiKey", event.target.value)} />
-          <p id="key-help" className="hint">API key 保存在当前浏览器的扩展本地存储，不同步，但不提供加密存储保证；读取模型、测试连接和转写请求均以 Bearer 方式发送给指定服务。回环 HTTP 仍是明文连接。</p>
+          <p id="key-help" className="hint">API key 默认使用 AES-GCM 加密，密文与地址、模型元数据保存在 chrome.storage.local；不可导出的 CryptoKey 保存在扩展 IndexedDB，跨重启自动解密，不使用 Chrome 同步存储。旧明文及暂存在 storage.session 的旧密钥自动迁移加密，失败暂停连接，不降级为明文保存或无密钥请求。这不是系统钥匙串保障，不能抵御完整浏览器 profile、设备或可信扩展上下文被攻陷。读取模型、测试连接和转写请求均以 Bearer 方式发送给指定服务。回环 HTTP 仍是明文连接。</p>
+          {settings.apiKeyRequired && !settings.apiKey && <p className="hint">当前表单缺少可验证的凭据。请填写密钥；仅当服务确实无需鉴权时，<button type="button" className="secondary" onClick={() => setSettings(previous => ({ ...previous, apiKeyRequired: false }))}>确认此服务无需 API key</button>，然后保存。表单修改保存前不生效，后台仍按已保存配置运行；已保存凭据损坏时不会自动改用无密钥请求。</p>}
           <label htmlFor="service-model">转写模型 <span className="optional">可选</span></label>
           <input id="service-model" list="transcribe-models" placeholder="留空使用默认；也可选择或填写模型 ID" value={settings.model ?? ""} autoComplete="off" spellCheck={false}
             aria-describedby="model-help model-default" onChange={event => change("model", event.target.value)} />
@@ -77,6 +79,7 @@ function Options() {
             <button type="button" className="secondary" onClick={() => void act("models")}><List size={17} aria-hidden="true" />{busy === "models" ? "读取中…" : "读取转写模型"}</button>
             <button type="button" className="secondary" onClick={() => void act("test")}><PlugZap size={17} aria-hidden="true" />{busy === "test" ? "测试中…" : "测试连接"}</button>
             <button type="submit"><Save size={17} aria-hidden="true" />{busy === "save" ? "保存中…" : "保存设置"}</button>
+            <button type="button" className="secondary" disabled={!isExtension} onClick={() => void act("clear")}>{busy === "clear" ? "清除中…" : "清除转写密钥并停用连接"}</button>
           </div>
         </fieldset>
       </form>

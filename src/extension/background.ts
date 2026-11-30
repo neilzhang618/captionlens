@@ -8,6 +8,8 @@ import { emptySettings, listTranscribeModels, normalizeSettings, testTranscribeS
 import { getTranscription } from "../lib/transcribe-db";
 import { aiSettingsKey, aiServiceOrigin, emptyAISettings, listAIModels, normalizeAISettings, requireAISettings, type AISettings } from "../lib/ai";
 import type { SummaryInput } from "../lib/summary";
+import { connectionKeys, initializeConnectionStorage, readConnection, saveConnection, secretKey, type ConnectionSettings } from "../lib/connection-storage";
+void initializeConnectionStorage().catch(() => {});
 let creatingOffscreen: Promise<void> | undefined;
 async function ensureTranscriber() {
   if (creatingOffscreen) return creatingOffscreen;
@@ -23,18 +25,19 @@ async function ensureTranscriber() {
 let settingsRevision = 0;
 let aiSettingsRevision = 0;
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes[aiSettingsKey]) {
+  if ((area === "local" && changes[aiSettingsKey]) || (area === "session" && changes[secretKey(aiSettingsKey)])) {
     const revision = ++aiSettingsRevision;
     void (async () => {
       const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
       if (revision !== aiSettingsRevision || !contexts.length) return;
       let settings: AISettings;
-      try { settings = normalizeAISettings(changes[aiSettingsKey].newValue ?? emptyAISettings); }
+      try { settings = normalizeAISettings(await readConnection(aiSettingsKey) as AISettings); }
       catch { settings = { ...emptyAISettings }; }
+      if (revision !== aiSettingsRevision) return;
       await chrome.runtime.sendMessage({ target: "summarizer", type: "settingsChanged", settings });
     })().catch(() => {});
   }
-  if (area !== "local" || !changes[settingsKey]) return;
+  if (!((area === "local" && changes[settingsKey]) || (area === "session" && changes[secretKey(settingsKey)]))) return;
   const revision = ++settingsRevision;
   void (async () => {
     const contexts = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT] });
@@ -42,8 +45,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
     // cancel a task that already uses the latest saved settings.
     if (revision !== settingsRevision || !contexts.length) return;
     let settings: TranscribeSettings;
-    try { settings = normalizeSettings(changes[settingsKey].newValue ?? emptySettings); }
+    try { settings = normalizeSettings(await readConnection(settingsKey)); }
     catch { settings = { ...emptySettings }; }
+    if (revision !== settingsRevision) return;
     await chrome.runtime.sendMessage({ target: "transcriber", type: "settingsChanged", settings });
   })().catch(() => {});
 });
@@ -76,6 +80,8 @@ async function openEmbedded(tabId: number) {
   await chrome.action.setTitle({ tabId, title: "打开 CaptionLens" });
 }
 type Request =
+  | { type: "readConnection"; key: string }
+  | { type: "saveConnection"; key: string; settings: ConnectionSettings }
   | { type: "aiSettings" }
   | { type: "listAIModels" | "testAI"; settings: AISettings }
   | { type: "summaryStart" | "summaryPrepare"; input: SummaryInput; regenerate?: boolean }
@@ -95,9 +101,19 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   const contentTabId = sender.url?.startsWith(chrome.runtime.getURL(""))
     ? undefined : sender.tab?.id;
   if (request.type === "openOptions") return chrome.runtime.openOptionsPage();
+  if (request.type === "readConnection" || request.type === "saveConnection") {
+    if (sender.url !== chrome.runtime.getURL("options.html")) throw new Error("请在扩展选项页配置服务。");
+    if (!connectionKeys.includes(request.key)) throw new Error("不支持的服务配置。");
+    if (request.type === "readConnection") return readConnection(request.key, false);
+    const settings = request.key === aiSettingsKey ? normalizeAISettings(request.settings as AISettings) : normalizeSettings(request.settings);
+    const origin = request.key === aiSettingsKey ? aiServiceOrigin : serviceOrigin;
+    if (settings.url && !await chrome.permissions.contains({ origins: [origin(settings.url)] }))
+      throw new Error("请先授予所填写服务的访问权限。");
+    return saveConnection(request.key, settings);
+  }
   if (request.type === "aiSettings") {
     if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("AI 配置仅供后台读取。");
-    const settings = normalizeAISettings((await chrome.storage.local.get(aiSettingsKey))[aiSettingsKey] ?? emptyAISettings);
+    const settings = normalizeAISettings(await readConnection(aiSettingsKey) as AISettings);
     requireAISettings(settings);
     if (!await chrome.permissions.contains({ origins: [aiServiceOrigin(settings.url)] }))
       throw new Error("AI 服务访问权限已被撤销，请在扩展选项中重新保存设置。");
@@ -124,7 +140,7 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
   }
   if (request.type === "transcribeSettings") {
     if (sender.url !== chrome.runtime.getURL("offscreen.html")) throw new Error("转写配置仅供后台读取。");
-    const settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+    const settings = normalizeSettings(await readConnection(settingsKey));
     if (settings.url && !await chrome.permissions.contains({ origins: [serviceOrigin(settings.url)] }))
       throw new Error("转写服务访问权限已被撤销，请在扩展设置页重新保存。");
     return settings;
@@ -198,10 +214,10 @@ async function handle(request: Request, sender: chrome.runtime.MessageSender) {
     if (!request.regenerate && (cached?.status === "ready" && !request.refresh || cached?.status === "error" && cached.cues?.length && !request.retry)) return cached;
     let settings: TranscribeSettings;
     try {
-      settings = normalizeSettings((await chrome.storage.local.get(settingsKey))[settingsKey] ?? emptySettings);
+      settings = normalizeSettings(await readConnection(settingsKey));
     } catch {
-      if (usableCache && !request.regenerate) return { ...usableCache, proofreadingError: "转写配置不可用，已保留缓存字幕；请在扩展选项中检查服务地址（远程服务必须 HTTPS）。" };
-      throw new Error("转写配置不可用，请在扩展选项中重新保存安全的服务地址（远程服务必须 HTTPS）。");
+      if (usableCache && !request.regenerate) return { ...usableCache, proofreadingError: "转写配置不可用，已保留缓存字幕；请在扩展选项中检查服务地址和已保存的 API key（远程服务必须 HTTPS）。" };
+      throw new Error("转写配置不可用，请在扩展选项中检查服务地址和已保存的 API key，然后保存（远程服务必须 HTTPS）。");
     }
     if (usableCache && !request.regenerate && (!settings.url || usableCache.endpoint !== settings.url || usableCache.protocol === "openai")) return usableCache;
     if (!settings.url) return { key, status: "disabled", updatedAt: Date.now(), message: request.regenerate ? "请先配置转写服务，再重新生成字幕。" : "未找到网页字幕。可配置转写服务，或导入字幕文件。" };

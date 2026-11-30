@@ -1,11 +1,12 @@
 import { requireSecureServiceUrl, serviceRequestUrl } from "./service-security";
 
-export type AISettings = { url: string; apiKey: string; model: string };
+export type AISettings = { url: string; apiKey: string; model: string; apiKeyRequired?: boolean };
 export const aiSettingsKey = "aiSettings:v1";
 export const emptyAISettings: AISettings = { url: "", apiKey: "", model: "" };
 
 export function normalizeAISettings(value: AISettings): AISettings {
   if (!value.url.trim()) return { ...emptyAISettings };
+  if (value.apiKeyRequired && !value.apiKey.trim()) throw new Error("请重新填写 API key，或明确确认服务无需鉴权。");
   let url: URL;
   try { url = new URL(value.url.trim()); } catch { throw new Error("请输入完整的 HTTP / HTTPS AI 服务地址。"); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash ||
@@ -21,7 +22,7 @@ export function normalizeAISettings(value: AISettings): AISettings {
   const apiKey = value.apiKey.trim();
   const model = value.model.trim();
   if (/[\r\n]/.test(apiKey) || /[\r\n]/.test(model)) throw new Error("API key 和模型名称不可包含换行。");
-  return { url: url.href.replace(/\/$/, ""), apiKey, model };
+  return { url: url.href.replace(/\/$/, ""), apiKey, model, apiKeyRequired: !!apiKey };
 }
 
 export function aiServiceOrigin(url: string) {

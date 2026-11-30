@@ -15,7 +15,7 @@ export function AIOptions() {
     void readLocal(aiSettingsKey, emptyAISettings).then(value => {
       setSettings(value);
       setLoaded(true);
-    }).catch(() => setError("无法读取 AI 设置，请重新打开本页。"));
+    }).catch(() => setError("无法读取或解密 AI 设置，连接已暂停，不会改用无密钥请求。本页尚未加载配置，请重新打开后重试；若仍失败，请检查扩展本地存储是否可用。"));
   }, []);
 
   function change(field: keyof AISettings, value: string) {
@@ -25,22 +25,23 @@ export function AIOptions() {
     setError("");
   }
 
-  async function act(action: "save" | "test" | "models") {
+  async function act(action: "save" | "test" | "models" | "clear") {
     setError("");
     setMessage("");
     try {
-      const value = normalizeAISettings(settings);
-      if (action !== "save" && !value.url) throw new Error("请先填写 AI 服务地址。");
+      const value = action === "clear" ? { ...emptyAISettings } : normalizeAISettings(settings);
+      if (action !== "save" && action !== "clear" && !value.url) throw new Error("请先填写 AI 服务地址。");
       if (action !== "models" && value.url) requireAISettings(value);
       if (!isExtension) throw new Error("请在 Chrome 扩展的选项页配置 AI 连接。");
       setBusy(action);
       // This call stays in the user gesture, before any asynchronous work.
       if (value.url && !await chrome.permissions.request({ origins: [aiServiceOrigin(value.url)] }))
         throw new Error("未获得 AI 服务的访问权限，设置尚未保存。");
-      if (action === "save") {
+      if (action === "save" || action === "clear") {
         await writeLocal(aiSettingsKey, value);
         setSettings(value);
-        setMessage(value.url ? "AI 连接已保存。生成总结时会发送视频标题、地址、带时间戳的字幕和时间链接。" : "已关闭 AI 连接，已缓存的总结仍可查看；Local Transcribe 的自动校对配置不受此开关控制。");
+        setModels([]);
+        setMessage(value.url ? "AI 连接已保存。生成总结时会发送视频标题、地址、带时间戳的字幕和时间链接。" : "已清除保存的 AI 密钥并停用连接，已缓存的总结仍可查看；主机授权未撤销，已发送请求不保证撤回，Local Transcribe 的自动校对配置不受此开关控制。");
       } else if (action === "models") {
         const ids = await send<string[]>({ type: "listAIModels", settings: value });
         setModels(ids);
@@ -67,7 +68,8 @@ export function AIOptions() {
         <label htmlFor="ai-key">AI API key <span className="optional">可选</span></label>
         <input id="ai-key" type="password" autoComplete="new-password" spellCheck={false} placeholder="无需鉴权时留空" value={settings.apiKey}
           aria-describedby="ai-key-help" onChange={event => change("apiKey", event.target.value)} />
-        <p id="ai-key-help" className="hint">API key 保存在当前浏览器的扩展本地存储，不同步，但不提供加密存储保证；读取模型、测试连接和总结请求均以 Bearer 方式发送给指定 AI 服务。回环 HTTP 仍是明文连接。</p>
+        <p id="ai-key-help" className="hint">API key 默认使用 AES-GCM 加密，密文与地址、模型元数据保存在 chrome.storage.local；不可导出的 CryptoKey 保存在扩展 IndexedDB，跨重启自动解密，不使用 Chrome 同步存储。缺少解密密钥或解密失败时暂停连接，不会改用无密钥请求。旧明文及暂存在 storage.session 的旧密钥自动迁移加密，失败暂停连接，不降级为明文保存或无密钥请求。这不是系统钥匙串保障，不能抵御完整浏览器 profile、设备或可信扩展上下文被攻陷。读取模型、测试连接和总结请求均以 Bearer 方式发送给指定 AI 服务。回环 HTTP 仍是明文连接。</p>
+        {settings.apiKeyRequired && !settings.apiKey && <p className="hint">当前表单缺少可验证的凭据。请填写密钥；仅当服务确实无需鉴权时，<button type="button" className="secondary" onClick={() => setSettings(previous => ({ ...previous, apiKeyRequired: false }))}>确认此服务无需 API key</button>，然后保存。表单修改保存前不生效，后台仍按已保存配置运行；已保存凭据损坏时不会自动改用无密钥请求。</p>}
         <label htmlFor="ai-model">总结模型</label>
         <input id="ai-model" list="ai-models" placeholder="选择或输入模型 ID" value={settings.model} autoComplete="off" spellCheck={false}
           aria-describedby="ai-model-help" onChange={event => change("model", event.target.value)} />
@@ -77,6 +79,7 @@ export function AIOptions() {
           <button type="button" className="secondary" onClick={() => void act("models")}><List size={17} aria-hidden="true" />{busy === "models" ? "读取中…" : "读取模型"}</button>
           <button type="button" className="secondary" onClick={() => void act("test")}><PlugZap size={17} aria-hidden="true" />{busy === "test" ? "测试中…" : "测试 AI 连接"}</button>
           <button type="submit"><Save size={17} aria-hidden="true" />{busy === "save" ? "保存中…" : "保存 AI 设置"}</button>
+          <button type="button" className="secondary" disabled={!isExtension} onClick={() => void act("clear")}>{busy === "clear" ? "清除中…" : "清除 AI 密钥并停用连接"}</button>
         </div>
       </fieldset>
     </form>

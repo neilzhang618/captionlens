@@ -4,7 +4,7 @@ import { normalizeCues, parseCaptions } from "./captions";
 import { requireSecureServiceUrl, serviceRequestUrl } from "./service-security";
 
 // Older saved settings have no model; an empty model preserves that default.
-export type TranscribeSettings = { url: string; apiKey: string; model?: string };
+export type TranscribeSettings = { url: string; apiKey: string; model?: string; apiKeyRequired?: boolean };
 export const settingsKey = "transcribeSettings:v1";
 export const emptySettings: TranscribeSettings = { url: "", apiKey: "", model: "" };
 export type TranscribeModels = { kind: "local" | "openai"; models: string[]; defaultModel?: string };
@@ -30,6 +30,7 @@ export type Transcription = {
 export function normalizeSettings(value: TranscribeSettings): TranscribeSettings {
   const raw = value.url.trim();
   if (!raw) return { ...emptySettings };
+  if (value.apiKeyRequired && !value.apiKey.trim()) throw new Error("请重新填写 API key，或明确确认服务无需鉴权。");
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error("请输入完整的 http:// 或 https:// 服务地址。"); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash)
@@ -42,7 +43,7 @@ export function normalizeSettings(value: TranscribeSettings): TranscribeSettings
   if (/[\r\n]/.test(apiKey)) throw new Error("API key 不可包含换行。");
   const model = value.model?.trim() ?? "";
   if (/[\r\n]/.test(model)) throw new Error("模型 ID 不可包含换行。");
-  return { url: url.href.replace(/\/$/, ""), apiKey, model };
+  return { url: url.href.replace(/\/$/, ""), apiKey, model, apiKeyRequired: !!apiKey };
 }
 
 // Match patterns omit ports by Chrome's specification. Only this hostname is requested.

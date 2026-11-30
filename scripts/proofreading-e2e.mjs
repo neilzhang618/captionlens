@@ -1,4 +1,5 @@
 import { chromium } from "playwright";
+import { setConnectionFixture } from "./connection-fixture.mjs";
 import { createServer } from "node:http";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -49,7 +50,7 @@ try {
   context = await chromium.launchPersistentContext(profile, { channel: "chromium", headless: true,
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension, "--enable-unsafe-extension-debugging"] });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
-  await worker.evaluate(url => chrome.storage.local.set({ "transcribeSettings:v1": { url, apiKey: "", model: "base" } }), endpoint);
+  await setConnectionFixture(worker, "transcribeSettings:v1", { url: endpoint, apiKey: "", model: "base" });
   const page = await context.newPage();
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
