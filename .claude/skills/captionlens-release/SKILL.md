@@ -1,11 +1,11 @@
 ---
 name: captionlens-release
-description: "Prepare and release CaptionLens: synchronize versions, validate builds and tests, package Chrome Web Store ZIPs, commit releases, and guide authorized store uploads and publication. Use for CaptionLens release, 发版, 升级版本, 商店发布, or 上架; not ordinary development or releasing other products."
+description: "Prepare and release CaptionLens end to end: synchronize versions, validate tests/builds, package ZIPs, make authorized commits/pushes, and upload/submit updates through Chrome Web Store V2 with safe status receipts. Use for CaptionLens release, 发版, 升级版本, 自动发布, 商店发布, or 上架; not ordinary development or releasing other products."
 ---
 
 # CaptionLens Release
 
-Use this skill only in a verified CaptionLens repository. Resolve `REPO` from the current project and `SKILL_DIR` from this file's directory; do not hardcode the original machine's paths. Read applicable `AGENTS.md`, `package.json`, `public/manifest.json`, `scripts/build.mjs`, and `scripts/package.py` first. The Python helper requires Python 3.9+ and only performs local file operations; it never commits, pushes, or connects to the store.
+Use this skill only in a verified CaptionLens repository. Resolve `REPO` from the current project and `SKILL_DIR` from this file's directory; do not hardcode the original machine's paths. Read applicable `AGENTS.md`, `package.json`, `public/manifest.json`, `scripts/build.mjs`, and `scripts/package.py` first. Python helpers require Python 3.9+. `release_check.py` is local-only; `store_api.py plan` is offline, `status` is an authenticated read, and `release --execute` mutates the store. Neither helper commits or pushes.
 
 ## Select the requested scope
 
@@ -36,7 +36,7 @@ Review staged, unstaged and untracked changes without reading secret files. Do n
 
 Record existing staged paths before preparation; do not stage or unstage during prepare. If a planned version/note edit overlaps pre-staged user work, ask before editing that path, rather than silently making their index stale. Explicit commit authorization does not automatically include existing staged changes outside its scope.
 
-Read [Chrome Web Store workflow](references/chrome-web-store.md) for store-bound releases, and `docs/RELEASING.md` for this repository's readiness checklist. Check the dashboard's published, draft and pending versions when authorized to access it. If those cannot be read, report that remote version monotonicity is unverified; do not claim store readiness. Stop if another release is under review rather than canceling or replacing it without permission.
+Read [Chrome Web Store workflow](references/chrome-web-store.md) for store-bound releases, and `docs/RELEASING.md` for this repository's readiness checklist. Read [API automation](references/api-automation.md) when setting up or using automation. The existing item and publisher IDs are in `references/store.json`; never confuse them or create a duplicate listing. The owner reported the item live on 2026-12-04; that is not a fresh API status receipt. Check published/pending versions using the API when authorized, and inspect any existing draft in the dashboard. The API does not expose a draft version. If remote state cannot be read, report that monotonicity/readiness is unverified. Stop if another release is under review rather than canceling or replacing it without permission.
 
 For authorized preparation, use an explicit user version. Otherwise propose patch for fixes, minor for backward-compatible features, major for breaking changes, and confirm when the choice materially affects compatibility. This repo uses plain three-component numeric versions; no prerelease suffixes. A new candidate must exceed local and known store versions. Resuming an already prepared version does not authorize another bump; inspect it and its recorded artifacts. Keep `package.json` and `public/manifest.json` synchronized; never hand-edit `dist` or blindly replace version strings throughout the repo.
 
@@ -66,6 +66,7 @@ pnpm test:proofreading
 pnpm test:summary
 pnpm test:a11y
 PYTHONDONTWRITEBYTECODE=1 python3 "$SKILL_DIR/scripts/test_release_check.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$SKILL_DIR/scripts/test_store_api.py"
 pnpm package
 python3 "$SKILL_DIR/scripts/release_check.py" --repo "$REPO" pack
 python3 "$SKILL_DIR/scripts/release_check.py" --repo "$REPO" verify
@@ -93,7 +94,13 @@ If any product/source change occurs after validation, rerun affected checks plus
 
 ## Upload, review and publication
 
-Follow the reference for first-upload versus existing-item workflows. Before a web action read the website-knowledge skill for that origin, then the available browser skill. Let the user complete account registration, payment, login, 2FA and credential setup privately. Never extract cookies/tokens, request personal API keys in chat, or read credential files. Use existing authorized browser sessions or preconfigured secure publishing tooling. If unavailable, provide the verified ZIP and precise manual steps; do not pretend API automation is configured.
+Follow the reference for first-upload versus existing-item workflows. Prefer the bundled V2 helper for updates, not dashboard browser automation. Before a web action read the website-knowledge skill for that origin, then the available browser skill. Let the user complete account registration, payment, login, 2FA and credential setup privately. Never extract cookies/tokens, request personal API keys in chat, or read credential files. The helper uses configured gcloud service-account impersonation internally; never run token-print commands yourself or display their output. If authentication is unavailable, stop that phase and give the one-time setup instructions; do not imply setup or publishing succeeded.
+
+For an authorized complete release: inspect changes and remote state → choose/bump version → update notes and review listing/privacy deltas → full gate → one authorized commit on existing main → authorized push and verify remote commit → offline API plan → verified ZIP upload → optional review submission → receipt and one status read. Do not trigger publishing on every push or add a background schedule. A skill improvement request does not authorize running this pipeline against the store.
+
+Use `store_api.py plan` to preview the current item, version, ZIP digest and local commit without authentication. For explicitly authorized upload plus submission, use `release --execute` with the exact tested commit, SHA-256, service-account email and selected mode from the API reference. `draft` uploads only, `staged` submits for deferred publication, and `auto` submits for automatic publication after approval. No mode skips review or overrides warnings. This helper uploads a new package; it does not submit an unrelated existing draft or publish an already staged revision. Use the dashboard with separate explicit authorization for those cases. A requested submit-only operation must not reupload implicitly.
+
+Review changes to the store description, privacy disclosures, permissions, screenshots and reviewer instructions against the last release. The API helper does not edit these fields. When changes are needed, give the user exact ready-to-paste wording and field locations, not just repository paths; wait for confirmation they have been saved before submission. Preserve existing public/all-region distribution settings unless the user requests changes. Do not claim API status proves visibility, countries, listing accuracy or privacy-link accessibility.
 
 Before each external mutation bind it to the authorized publisher/item, version, ZIP SHA-256 and requested phase. Do not create a second listing for an update. Recheck the existing item identity and pending review state. Upload acceptance is not submission; submission is not approval; approval/staging is not public availability. Record non-secret receipts and exact status, and stop at the authorized boundary. Do not poll with long sleeps or create schedules unless the user requests ongoing monitoring.
 

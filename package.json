@@ -12,6 +12,7 @@
     "test:proofreading": "node scripts/proofreading-e2e.mjs",
     "test:summary": "node scripts/summary-e2e.mjs && node scripts/summary-ui-review.mjs",
     "package": "pnpm build && python3 scripts/package.py",
+    "release:store": "python3 .claude/skills/captionlens-release/scripts/store_api.py",
     "test:a11y": "pnpm build && node scripts/a11y.mjs"
   },
   "dependencies": {

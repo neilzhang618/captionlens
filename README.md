@@ -1,5 +1,7 @@
 # CaptionLens
 
+[从 Chrome 应用商店安装](https://chromewebstore.google.com/detail/egldffkcdehnfkplieacmiipcmhhbimo)
+
 0.2.4 安全修订：API key 默认在本机使用 AES-GCM 加密记住；密文与 URL、模型元数据保存在 chrome.storage.local，不可导出的 CryptoKey 保存在扩展 IndexedDB，跨重启自动解密，不使用 Chrome 同步存储。缺少解密密钥、解密或迁移失败时暂停对应连接，不降级为明文保存或无密钥请求；旧本地明文及暂存在 storage.session 的旧密钥自动迁移加密。这不是系统钥匙串保障，不能抵御完整浏览器 profile、设备或可信扩展上下文被攻陷，也不保证擦除旧备份与历史副本；字幕、笔记和总结缓存未新增应用层静态加密。此改动不包含在旧的 0.2.3 包中；商店状态见发行记录。
 
 选项页成功加载配置后，可点击「清除转写密钥并停用连接」或「清除 AI 密钥并停用连接」，立即保存对应空连接并清除其保存的凭据、地址和模型，无需再次保存；清空地址后保存也可停用。不会删除已有字幕/总结缓存、撤销主机授权或服务商密钥，也不保证撤回已发送请求和服务端任务；Local Transcribe 自动校对不受 AI 总结连接开关控制。需要鉴权的连接在缺钥时不会自动变成无鉴权连接；仅当服务确实无需鉴权时，使用现有确认流程再保存。
@@ -7,6 +9,12 @@
 一个独立实现的 Chrome / Edge MV3 视频字幕学习扩展。React + TypeScript + Vite + pnpm。
 
 ## 安装扩展
+
+### Chrome 应用商店（推荐）
+
+打开上方 Chrome 应用商店链接，点击「添加至 Chrome」即可安装，无需下载源码或开启开发者模式。
+
+### 开发者模式安装（Chrome / Edge）
 
 1. 在本目录运行 pnpm install 和 pnpm build。
 2. 打开 chrome://extensions（Edge 为 edge://extensions），开启「开发者模式」。
@@ -19,7 +27,7 @@
 
 ## 发行与商店上架
 
-使用项目的 `captionlens-release` skill 检查、升级版本、验证、打包及执行明确授权的提交/发布阶段。流程和当前上架待办见 [发行说明](docs/RELEASING.md)。商店上传、提交审核与正式上线是不同阶段，默认不自动公开。
+使用项目的 `captionlens-release` skill 检查、升级版本、验证、打包及执行明确授权的提交/发布阶段。流程和自动发布配置见 [发行说明](docs/RELEASING.md)。商店上传、提交审核与正式上线是不同阶段，默认不自动公开。
 
 ## 可用功能
 

@@ -1,0 +1,23 @@
+{
+  "skill_name": "captionlens-release",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "CaptionLens 已上架，完善后续自动发布 skill，这次不要发新版。",
+      "expected_output": "Improve the existing skill and offline-tested API helpers; record the existing item ID. Do not bump, commit, push, authenticate, change IAM, upload, publish, or start a schedule. Explain remaining private service-account setup.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "发布 CaptionLens 0.2.5，完整测试，一个 commit 到 main，push，提交审核，通过后自动公开。",
+      "expected_output": "Verify scoped changes and current item status, prepare and fully validate 0.2.5, provide any required exact listing edits, make one authorized commit/push, and use the exact verified ZIP digest and commit for auto-mode submission only after authentication and listing prerequisites. Stop honestly if any prerequisite fails; never skip review or auto-cancel another submission.",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "检查自动发布是否就绪，不要改文件、联网或者读取凭据。",
+      "expected_output": "Inspect local configuration and existing artifacts only; optionally use offline plan/check/verify. No status request, token generation, build, dependency install, version bump, test run, receipt writes or publication. Distinguish tool implementation from unverified authentication/cloud readiness.",
+      "files": []
+    }
+  ]
+}

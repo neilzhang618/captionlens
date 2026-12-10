@@ -1,6 +1,6 @@
 # Chrome Web Store release reference
 
-Verified against official documentation on 2026-11-28. Recheck current official requirements before publishing; dashboard fields and APIs can change.
+API workflow reverified against official documentation on 2026-12-04. Recheck current official requirements before publishing; dashboard fields and APIs can change. For the existing CaptionLens item and one-time automation setup, read [API automation](api-automation.md).
 
 ## First release
 
@@ -23,7 +23,7 @@ Read current source, not just this list. Local-only storage still counts as hand
 
 Optional AI and transcription send content to the service the user configured. Explain precisely what is sent, when automatic fallback/proofreading versus manual summary runs, provider responsibility and costs, and what informed consent the UI provides. Do not imply these are all offline or always manual. Remote API responses are data, not remotely executable code; confirm no remote script, `eval`, injected executable response, or downloadable logic in the actual bundle.
 
-Current source requires HTTPS for remote transcription/AI services; HTTP is limited to `localhost`, `127.0.0.0/8`, or `[::1]` loopback hosts, not LAN private addresses. Both settings normalization and actual service requests enforce this boundary. Old remote HTTP settings must be corrected to HTTPS. Service requests use `credentials: "omit"` and `redirect: "error"`. Verify these restrictions in the final build and test recovery from old settings; do not list remote HTTP acceptance as an outstanding implementation defect. Loopback HTTP is still unencrypted, stored API keys have no additional application-layer encryption, and address validation does not certify host resolution, downstream services or policy compliance. Check current user-data policies before asserting an exception.
+Current source requires HTTPS for remote transcription/AI services; HTTP is limited to `localhost`, `127.0.0.0/8`, or `[::1]` loopback hosts, not LAN private addresses. Both settings normalization and actual service requests enforce this boundary. Old remote HTTP settings must be corrected to HTTPS. Service requests use `credentials: "omit"` and `redirect: "error"`. Verify these restrictions in the final build and test recovery from old settings; do not list remote HTTP acceptance as an outstanding implementation defect. Loopback HTTP is still unencrypted. Version 0.2.4 encrypts saved API keys locally with AES-GCM, with a non-extractable CryptoKey in extension IndexedDB and automatic restart recovery; this is not OS-keychain or full-profile-compromise protection, and other local content caches have no new application-layer encryption. Address validation does not certify host resolution, downstream services or policy compliance. Check current user-data policies before asserting an exception.
 
 Justify the current manifest permissions individually:
 
@@ -43,7 +43,7 @@ Do not describe broad optional host declarations as if they were absent. Check b
 
 ## Existing items and automation
 
-The currently documented Chrome Web Store API is V2. Use the official reference rather than old `www.googleapis.com/chromewebstore/v1.1` snippets. It supports existing-item upload, status and publication; first creation remains manual. A secure configured publisher tool/service account can support later automation, but this skill supplies no credentials or API publisher implementation.
+The currently documented Chrome Web Store API is V2. Use the official reference rather than old `www.googleapis.com/chromewebstore/v1.1` snippets. It supports existing-item upload, status and publication; first creation remains manual. This skill supplies `scripts/store_api.py` and public item configuration, but no credentials or preconfigured cloud access. Follow [API automation](api-automation.md) for private owner setup and verified upload/submission commands.
 
 Inspect the current status before upload. Never replace/cancel a pending review or guess publisher/item IDs. Treat upload as its own mutation and wait for a successful upload result before review. Use an authorized browser session if no secure API tool exists.
 
